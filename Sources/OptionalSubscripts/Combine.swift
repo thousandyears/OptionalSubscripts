@@ -5,7 +5,7 @@
 #if canImport(Combine)
 
 import Combine
-import Foundation
+import Synchronization
 
 public extension Optional.Pond where Wrapped == Any {
     
@@ -50,84 +50,90 @@ public struct AsyncSequencePublisher<Sequence>: Publisher where Sequence: AsyncS
     
     private let sequence: Sequence
 
-    final class Subscription: Combine.Subscription, @unchecked Sendable {
-        
-        // Unchecked because a Combine subscriber is not `Sendable`. `lock` guards every stored property,
-        // and only the one iterating task calls the subscriber, which is the serial delivery Combine requires.
-        private let lock = NSLock()
-        private var sequence: Sequence?
-        private var subscriber: Subscriber?
+    final class Subscription: Combine.Subscription, Sendable {
         
         typealias Subscriber = AnySubscriber<Output, Failure>
-        private var demand: Subscribers.Demand = .none
-        private var task: Task<(), Never>?
+        
+        private struct State {
+            var demand: Subscribers.Demand = .none
+            var isFinished = false
+            var task: Task<(), Never>?
+        }
+        
+        private let state = Mutex(State())
+        private let demandArrived: AsyncStream<()>.Continuation
 
-        init(subscriber: Subscriber, sequence: Sequence) {
-            self.sequence = sequence
-            self.subscriber = subscriber
+        /// One task holds the subscriber for the life of the subscription and is its only caller,
+        /// which is the serial delivery Combine requires.
+        init(subscriber: sending Subscriber, sequence: Sequence) {
+            let (demands, demandArrived) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+            self.demandArrived = demandArrived
+            let task = Task {
+                await self.deliver(sequence, to: subscriber, on: demands)
+            }
+            state.withLock { $0.task = task }
         }
 
         func request(_ more: Subscribers.Demand) {
-            lock.withLock {
-                demand += more
-                guard
-                    demand > 0,
-                    task == nil,
-                    let sequence
-                else {
-                    return
-                }
-                task = Task { await self.deliver(sequence) }
-            }
+            state.withLock { $0.demand += more }
+            demandArrived.yield()
         }
         
         func cancel() {
-            lock.withLock {
-                sequence = nil
-                subscriber = nil
-                task?.cancel()
-                task = nil
-            }
+            _ = finish()
         }
 
-        private func deliver(_ sequence: Sequence) async {
+        private func deliver(_ sequence: Sequence, to subscriber: Subscriber, on demands: AsyncStream<()>) async {
             var iterator = sequence.makeAsyncIterator()
-            while let subscriber = subscriberWithDemand() {
-                guard let element = try? await iterator.next() else {
-                    finish()?.receive(completion: .finished) // TODO: errors
-                    return
+            for await _ in demands {
+                while takeDemand() {
+                    guard let element = try? await iterator.next() else {
+                        if finish() {
+                            subscriber.receive(completion: .finished) // TODO: errors
+                        }
+                        return
+                    }
+                    guard !isFinished else {
+                        return
+                    }
+                    let more = subscriber.receive(element)
+                    state.withLock { $0.demand += more }
+                    await Task.yield()
                 }
-                guard !Task.isCancelled else {
-                    return
-                }
-                let more = subscriber.receive(element)
-                lock.withLock { demand += more }
-                await Task.yield()
             }
         }
         
-        /// The subscriber, having taken one from its demand, or nil when there is no demand or no subscriber.
-        private func subscriberWithDemand() -> Subscriber? {
-            lock.withLock {
+        /// Whether there was demand to take one from. False once the subscription has finished.
+        private func takeDemand() -> Bool {
+            state.withLock { state in
                 guard
-                    let subscriber,
-                    demand > 0
+                    !state.isFinished,
+                    state.demand > 0
                 else {
-                    task = nil
+                    return false
+                }
+                state.demand -= 1
+                return true
+            }
+        }
+        
+        private var isFinished: Bool {
+            state.withLock { $0.isFinished }
+        }
+        
+        /// Whether this call finished the subscription. False when it had finished already.
+        private func finish() -> Bool {
+            let task: Task<(), Never>? = state.withLock { state in
+                guard !state.isFinished else {
                     return nil
                 }
-                demand -= 1
-                return subscriber
+                state.isFinished = true
+                defer { state.task = nil }
+                return state.task
             }
-        }
-        
-        private func finish() -> Subscriber? {
-            lock.withLock {
-                defer { subscriber = nil }
-                sequence = nil
-                task = nil
-                return subscriber
-            }
+            task?.cancel()
+            demandArrived.finish()
+            return task != nil
         }
     }
     
@@ -136,7 +142,11 @@ public struct AsyncSequencePublisher<Sequence>: Publisher where Sequence: AsyncS
     }
     
     public func receive<S>(subscriber: S) where S : Subscriber, Never == S.Failure, Output == S.Input {
-        subscriber.receive(subscription: Subscription(subscriber: AnySubscriber(subscriber), sequence: sequence))
+        // Unsafe because Combine hands over a subscriber that is not `Sendable` and expects it to be called
+        // from wherever its values arise. Combine's rule that a subscriber is called serially is what makes
+        // that sound: this function calls it once, here, and after that only the subscription's task does.
+        nonisolated(unsafe) let delivered = AnySubscriber(subscriber)
+        subscriber.receive(subscription: Subscription(subscriber: delivered, sequence: sequence))
     }
 }
 

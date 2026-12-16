@@ -81,7 +81,7 @@ public extension Optional.Pond where Wrapped == Any {
 
 private extension Optional.Pond where Wrapped == Any {
     
-    nonisolated func stream(_ route: Route, to continuation: Continuation, limit: BufferingPolicy) async throws {
+    func stream(_ route: Route, to continuation: Continuation, limit: BufferingPolicy) async throws {
         
         for try await src in await source.source(of: route) {
             
@@ -89,7 +89,7 @@ private extension Optional.Pond where Wrapped == Any {
                 return // TODO: error handling?
             }
             
-            await connect(route, to: continuation, limit: limit, with: src.id, at: src.route)
+            connect(route, to: continuation, limit: limit, with: src.id, at: src.route)
         }
     }
     
@@ -126,10 +126,10 @@ private extension Optional.Pond where Wrapped == Any {
         }
     }
     
-    nonisolated func gush(from id: Source.GushID, to gushRoute: Route) async throws {
+    func gush(from id: Source.GushID, to gushRoute: Route) async throws {
         for try await gush in await source.stream(id) {
             await store.set(gushRoute, to: gush)
-            await didGush(from: id)
+            didGush(from: id)
         }
     }
     

@@ -1,4 +1,5 @@
 @testable import OptionalSubscripts
+import Synchronization
 
 /// Opened once, by one task, to let one waiting task continue.
 private struct Gate: Sendable {
@@ -21,20 +22,18 @@ private struct Gate: Sendable {
 
 /// What a subscriber to a whole `Any?.Store` was told: one line each time, the data it was handed as `key=value`
 /// pairs in key order. The store tells such a subscriber once for each change set that writes a top-level key.
-final class Told: @unchecked Sendable {
+final class Told: Sendable {
     
-    // Unchecked because `told` is mutable. `lock` guards it.
-    private let lock = NSLock()
-    private var told: [String] = []
+    private let told = Mutex<[String]>([])
     
     var lines: [String] {
-        lock.withLock{ told }
+        told.withLock{ $0 }
     }
     
     fileprivate func record(_ data: Any?) {
         let dictionary = data as? [String: Any] ?? [:]
         let pairs = dictionary.keys.sorted().map{ key in "\(key)=\(dictionary[key]!)" }
-        lock.withLock{ told.append(pairs.joined(separator: " ")) }
+        told.withLock{ $0.append(pairs.joined(separator: " ")) }
     }
 }
 

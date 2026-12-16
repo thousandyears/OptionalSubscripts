@@ -35,7 +35,7 @@ A transaction is now a scope with a list of writes of its own, where it was a le
 
 ### Swift 6
 
-The package now builds in the Swift 6 language mode with strict concurrency checking and no warnings. `swift-tools-version` is 6.0. The platform minimums are unchanged (macOS 11, iOS 14).
+The package now builds in the Swift 6 language mode with strict concurrency checking and no warnings. `swift-tools-version` is 6.0. The platform minimums are now macOS 15 and iOS 18, where they were macOS 11 and iOS 14. Two things need them: `Mutex`, from the `Synchronization` module, guards the state of a Combine subscription in place of an `NSLock` and an unchecked `Sendable` conformance, and an actor can iterate an `AsyncSequence` without leaving its isolation, which is how `Pond` follows its source.
 
 Values that cross into or out of a store are now `(any Sendable)?` where they were `Any?`. A store hands the same value to every subscriber, each on its own task, so only `Sendable` values are safe to store. `Optional<Any>.Store.Value` and `Optional<Any>.Pond.Value` name the type.
 
@@ -57,5 +57,6 @@ Values that cross into or out of a store are now `(any Sendable)?` where they we
 
 - `Pond`: a stream that outlives its cancelled source no longer stops the process in debug builds.
 - `Pond`: when the consumer of a stream leaves, the task that follows the route mapping is cancelled. Before, it ran for the life of the process and kept alive any source the mapping had switched to, so that source was never stopped.
+- `AsyncSequence.publisher()`: a subscriber that asks for elements a few at a time gets each element of the sequence once, in order. Before, each new request made a new iterator, so a sequence that starts again for each iterator was delivered from its start again.
 - `AsyncSequence.cast(to:)` and `Publisher.cast(to:)` report the element that failed to cast. They reported the sequence or publisher itself.
 - `AsyncSequencePublisher` adds each new demand to the outstanding demand, as Combine specifies, and no longer starts a second iteration while one is running.

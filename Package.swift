@@ -4,7 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "OptionalSubscripts",
-    platforms: [.macOS(.v11), .iOS(.v14)],
+    platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
         .library(name: "OptionalSubscripts", targets: ["OptionalSubscripts"]),
     ],
