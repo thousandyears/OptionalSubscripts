@@ -71,6 +71,15 @@ for await heart in await o.stream("heart", as: Heart.self) {
 }
 ```
 
+A transaction is isolated. It belongs to the task that runs its closure and the tasks that closure starts. A `set`, `batch` or `transaction` from any other task is held until the outermost transaction ends, then applied in the order it arrived, as a change set of its own:
+```swift
+try await o.transaction { o in
+    await o.set("x", to: 1)                                // part of the transaction
+    await Task.detached { await o.set("y", to: 1) }.value  // held: applied when the transaction ends
+    throw CancellationError()                              // drops x, and y is still applied
+}
+```
+
 The package also includes `Any?.Pond` actor that turns a chunky data source (like a document-oriented database) into routed data streams of arbitrary granularity:
 
 ```swift 

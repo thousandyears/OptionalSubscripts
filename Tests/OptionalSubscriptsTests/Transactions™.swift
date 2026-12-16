@@ -95,4 +95,150 @@ final class Transactions™: Hopes {
         hope(told.lines) == ["x=2 z=2"]
         try await hope(that: o.get()) == ["x": 2, "z": 2]
     }
+    
+    func test_write_from_another_task_is_not_rolled_back_with_a_transaction() async throws {
+        
+        let o = Any?.Store()
+        let told = await o.told()
+        
+        do {
+            try await o.transaction { o in
+                await o.set("a", to: 1)
+                await Task.detached { await o.set("b", to: 1) }.value
+                await Task.detached { await o.batch([(["c"], 1)]) }.value
+                throw Failure()
+            }
+            hope.less("Expected the transaction to throw")
+        } catch {}
+        
+        hope(told.lines) == ["b=1", "b=1 c=1"]
+        try await hope(that: o.get()) == ["b": 1, "c": 1]
+    }
+    
+    func test_write_from_another_task_is_its_own_change_set() async throws {
+        
+        let o = Any?.Store()
+        let told = await o.told()
+        
+        await o.transaction { o in
+            await o.set("a", to: 1)
+            await Task.detached { await o.set("b", to: 1) }.value
+            await Task.detached { await o.batch([(["c"], 1), (["d"], 1)]) }.value
+            await o.set("a", to: 2)
+            
+            // held until the transaction ends
+            hope(told.lines) == []
+            await hope(that: try? o.get("b", as: Int.self)) == nil
+        }
+        
+        hope(told.lines) == ["a=2", "a=2 b=1", "a=2 b=1 c=1 d=1"]
+        try await hope(that: o.get()) == ["a": 2, "b": 1, "c": 1, "d": 1]
+    }
+    
+    func test_tasks_started_by_a_transaction_join_it() async throws {
+        
+        let o = Any?.Store()
+        let other = Any?.Store()
+        let told = await o.told()
+        let toldByOther = await other.told()
+        
+        do {
+            try await o.transaction { o in
+                async let child: () = o.set("child", to: 1)
+                await child
+                await Task { await o.set("task", to: 1) }.value
+                await Task { await o.transaction { o in await o.set("nested", to: 1) } }.value
+                
+                // through a transaction on another store, which is not part of this one
+                await other.transaction { other in
+                    await other.set("other", to: 1)
+                    await o.set("through", to: 1)
+                }
+                throw Failure()
+            }
+            hope.less("Expected the transaction to throw")
+        } catch {}
+        
+        hope(told.lines) == []
+        hope(toldByOther.lines) == ["other=1"]
+        
+        await o.transaction { o in
+            async let child: () = o.set("child", to: 2)
+            await child
+            await Task { await o.transaction { o in await o.set("nested", to: 2) } }.value
+            hope(told.lines) == []
+        }
+        
+        hope(told.lines) == ["child=2 nested=2"]
+    }
+    
+    func test_task_that_outlives_its_transaction_is_outside_the_next() async throws {
+        
+        let o = Any?.Store()
+        let told = await o.told()
+        
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        var late: Task<Void, Never>?
+        
+        await o.transaction { o in
+            late = Task {
+                for await _ in gate { break }
+                await o.set("late", to: 1)
+            }
+        }
+        
+        do {
+            try await o.transaction { o in
+                await o.set("a", to: 1)
+                open.yield()
+                await late?.value
+                throw Failure()
+            }
+        } catch {}
+        
+        hope(told.lines) == ["late=1"]
+    }
+    
+    func test_held_writes_and_transactions_apply_in_arrival_order() async throws {
+        
+        let o = Any?.Store()
+        let told = await o.told()
+        
+        var waiting: [Task<Void, Never>] = []
+        
+        await o.transaction { o in
+            await o.set("a", to: 1)
+            await Task.detached { await o.set("x", to: 1) }.value
+            
+            // a transaction from another task cannot be awaited here: it does not start until this one ends
+            waiting.append(Task.detached {
+                await o.transaction { o in
+                    await o.set("x", to: 2)
+                    await Task.detached { await o.set("x", to: 4) }.value
+                }
+            })
+            await hope(that: eventually { await o.held.count == 2 }) == true
+            
+            waiting.append(Task.detached {
+                try? await o.transaction { o in
+                    await o.set("x", to: "rolled back")
+                    throw Failure()
+                }
+            })
+            await hope(that: eventually { await o.held.count == 3 }) == true
+            
+            await Task.detached { await o.set("x", to: 3) }.value
+            
+            hope(told.lines) == []
+        }
+        
+        for task in waiting {
+            await task.value
+        }
+        
+        hope(told.lines) == ["a=1", "a=1 x=1", "a=1 x=2", "a=1 x=3", "a=1 x=4"]
+        try await hope(that: o.get()) == ["a": 1, "x": 4]
+        await hope(that: o.held.count) == 0
+        await hope(that: o.isInTransaction) == false
+    }
 }

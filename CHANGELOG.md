@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Transaction isolation
+
+- Fix: a write from another task no longer joins an open `Any?.Store` transaction. `transaction(_:)` suspends while its closure runs, and a `set` or `batch` that arrived from another task in that time was folded into the transaction: lost if it threw, and applied as part of its change set if it committed.
+- A transaction now belongs to the task that runs its closure and to the tasks that inherit from it (child tasks, and any `Task { }` the closure starts). Their writes join the transaction, and a transaction they open nests in it, as before.
+- A `set`, `batch` or `transaction` from any other task is held until the outermost transaction ends, whether it commits or throws, and is then applied in the order it arrived, each as a change set of its own.
+- Behaviour to know: a held `set` or `batch` returns at once, so the task that made it does not read its write back until the transaction ends. A held `transaction` suspends until its turn, so a transaction's closure must not await a transaction that a detached task opens on the same store: neither would finish.
+- `Dictionary.Store` is unchanged: a write from another task still joins its open transaction.
+
 ### Transactions
 
 - Behaviour change: `Any?.Store.batch(_:)` called inside a transaction now joins the transaction: it is applied when the outermost transaction commits, and dropped if its transaction throws. Before, it was applied at once and survived a rollback.
