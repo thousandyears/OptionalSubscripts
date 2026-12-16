@@ -10,7 +10,7 @@ public extension Optional where Wrapped == Any {
         public typealias BatchUpdates = [(Route, Value)]
         public typealias TransactionLevel = UInt
         
-        public private(set) var data: Any?
+        public private(set) var data: Value
         
         typealias ID = UInt
         typealias Subject = [ID: @Sendable (Value) -> ()]
@@ -60,7 +60,7 @@ private extension Optional.Store where Wrapped == Any {
     
     func insert<T, Route>(_ continuation: AsyncStream<T>.Continuation, for route: Route, as typed: @escaping @Sendable (Value) -> T) where T: Sendable, Route: Collection, Route.Index == Int, Route.Element == Location {
         let route = Array(route)
-        continuation.yield(typed(data[route].uncheckedSendable))
+        continuation.yield(typed(data.value(at: route)))
         let id = count + 1
         count = id
         subscriptions[route, inserting: Subject()][id] = { continuation.yield(typed($0)) }
@@ -125,7 +125,7 @@ extension Optional.Store: TransactionalStore where Wrapped == Any {
     func apply(_ change: Transactions<(Route, Value)>.Change) {
         switch change {
         case let .set((route, value)):
-            data[route] = value
+            data.set(value, at: route)
             didSet(route, to: value)
         case let .batch(updates):
             apply(updates)
@@ -135,7 +135,7 @@ extension Optional.Store: TransactionalStore where Wrapped == Any {
     private func apply(_ updates: BatchUpdates) {
         var routes: Set<Route> = []
         for (route, value) in updates {
-            data[route] = value
+            data.set(value, at: route)
             routes.formUnion(
                 subscriptions
                     .routes(affectedByChanging: route)
@@ -144,7 +144,7 @@ extension Optional.Store: TransactionalStore where Wrapped == Any {
         }
         for route in routes.sorted(by: <) {
             guard let subject: Subject = subscriptions[route] else { continue }
-            let value = data[route].uncheckedSendable
+            let value = data.value(at: route)
             subject.values.forEach { $0(value) }
         }
     }
@@ -157,14 +157,14 @@ extension Optional.Store where Wrapped == Any {
             guard let subject: Subject = subscriptions[route] else {
                 continue
             }
-            let data = data[route].uncheckedSendable
+            let data = data.value(at: route)
             subject.values.forEach { $0(data) }
         }
         subscriptions[route]?.traverse { subroute, subject in
             guard let subject = subject else {
                 return
             }
-            let data = (value as Any?)[subroute].uncheckedSendable
+            let data = value.value(at: subroute)
             subject.values.forEach { $0(data) }
         }
     }
@@ -193,11 +193,11 @@ public extension Optional.Store where Wrapped == Any {
     }
     
     func get<A, Route>(_ route: Route, as a: A.Type = A.self) throws -> A where Route: Collection, Route.Index == Int, Route.Element == Location {
-        guard let any = data[route] else {
+        guard let any = data.value(at: route) else {
             throw Error.nilAt(route: Array(route))
         }
-        guard let a = try? Optional(any).cast(to: A.self) else {
-            throw CastingError(value: Optional(any).uncheckedSendable, from: type(of: any), to: A.self, route: Array(route))
+        guard let a = try? Optional<Any>(any).cast(to: A.self) else {
+            throw CastingError<Value>(value: any, from: type(of: any), to: A.self, route: Array(route))
         }
         return a
     }
@@ -229,11 +229,11 @@ public extension Optional.Store where Wrapped == Any {
     
     /// The value at the route as a `T`, decoded if it is not a `T` but has the shape of one.
     func get<T, Route>(_ route: Route, as type: T.Type = T.self) throws -> T where T: Decodable, Route: Collection, Route.Index == Int, Route.Element == Location {
-        guard let any = data[route] else {
+        guard let any = data.value(at: route) else {
             throw Error.nilAt(route: Array(route))
         }
-        guard let value = Optional(any).decoded(as: T.self) else {
-            throw CastingError(value: Optional(any).uncheckedSendable, from: Swift.type(of: any), to: T.self, route: Array(route))
+        guard let value = Optional<Any>(any).decoded(as: T.self) else {
+            throw CastingError<Value>(value: any, from: Swift.type(of: any), to: T.self, route: Array(route))
         }
         return value
     }
@@ -262,16 +262,5 @@ public extension Optional.Store where Wrapped == Any {
     
     enum Error: Swift.Error {
         case nilAt(route: Route)
-    }
-}
-
-extension Optional where Wrapped == Any {
-    
-    /// The same value as `(any Sendable)?`. The caller guarantees that it was `Sendable` when it was stored.
-    var uncheckedSendable: (any Sendable)? {
-        // Unchecked because Swift has no dynamic cast to a marker protocol. `Sendable` has no witness table,
-        // so `Any?` and `(any Sendable)?` share one layout. Every value in a `Store` entered through an
-        // `(any Sendable)?` parameter, which is what makes handing it back as one sound.
-        unsafeBitCast(self, to: (any Sendable)?.self)
     }
 }

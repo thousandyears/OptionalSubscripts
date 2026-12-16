@@ -98,24 +98,11 @@ final class OptionalStore™: Hopes {
 
 extension OptionalStore™ {
     
-    func test_unchecked_sendable() async throws {
+    func test_a_sendable_reference_is_read_from_another_task() async throws {
         
         final class Heart: Sendable {
             let colour = "❤️"
         }
-        
-        hope(MemoryLayout<Any?>.size) == MemoryLayout<(any Sendable)?>.size
-        hope(MemoryLayout<Any?>.alignment) == MemoryLayout<(any Sendable)?>.alignment
-        
-        let string: Any? = "❤️"
-        let dictionary: Any? = ["a": 1, "b": [2, 3]] as [String: any Sendable]
-        let heart: Any? = Heart()
-        let none: Any? = nil
-        
-        hope(string.uncheckedSendable as? String) == "❤️"
-        hope((dictionary.uncheckedSendable as Any?)["b", 1] as? Int) == 3
-        hope((heart.uncheckedSendable as? Heart)?.colour) == "❤️"
-        hope.true(none.uncheckedSendable == nil)
         
         let o = Any?.Store()
         

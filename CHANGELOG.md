@@ -39,11 +39,13 @@ The package now builds in the Swift 6 language mode with strict concurrency chec
 
 Values that cross into or out of a store are now `(any Sendable)?` where they were `Any?`. A store hands the same value to every subscriber, each on its own task, so only `Sendable` values are safe to store. `Optional<Any>.Store.Value` and `Optional<Any>.Pond.Value` name the type.
 
+The library has no unsafe code: no `@unchecked Sendable`, no `nonisolated(unsafe)`, no `unsafeBitCast`. `Any?.Store` keeps its tree as `(any Sendable)?` and walks it with ordinary casts to `[String: any Sendable]` and `[(any Sendable)?]`, so every value it hands to a subscriber or a reader is one the compiler has checked. Before, it kept the tree as `Any?` and bit-cast each value back to `(any Sendable)?` on the way out. What a route reads and writes is unchanged.
+
 #### Source-breaking changes
 
 - `Any?.Store`: `init(_:)`, `set(_:to:)` and `BatchUpdates` take `(any Sendable)?` values. A value typed `Any`, such as a `[String: Any]`, has to be typed as `Sendable`, for example `[String: any Sendable]`.
 - `Any?.Store.stream` returns `AsyncStream<(any Sendable)?>`, where it returned `AsyncStream<Any?>`. Casting an element with `as?` works as before. To use the `Any?` subscripts on an element, convert it first: `let any: Any? = element`.
-- `Any?.Store.data` can no longer be set from outside the package, and in the Swift 6 language mode it cannot be read from outside the actor, because `Any?` is not `Sendable`. Read with `get`, the subscript or `stream`.
+- `Any?.Store.data` is `(any Sendable)?`, where it was `Any?`, and can no longer be set from outside the package. It can be read from outside the actor with `await`. To use the `Any?` subscripts on it, convert it first: `let any: Any? = await store.data`.
 - `Any?.Pond.stream` yields `(any Sendable)?`. `Pond.Stream`, `Pond.Continuation` and `Pond.BufferingPolicy` changed their element type to match.
 - `Any?.Pond.GushSource` is a `struct`, where it was a `class`, so that `gushSources` can be read from outside the actor.
 - `Geyser` refines `Sendable`. `GushID`, `Gushes` and `GushToRouteMapping` must be `Sendable`, `Gushes.Element` is `(any Sendable)?`, and `source(of:)` takes an `Optional<Any>.Route` where it took any collection of locations.

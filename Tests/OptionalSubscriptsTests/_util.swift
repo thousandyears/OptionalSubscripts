@@ -26,6 +26,6 @@ extension Task where Success == Never, Failure == Never {
 extension Optional.Store where Wrapped == Any {
     
     func json(at route: Route = [], _ options: JSONSerialization.WritingOptions = [.fragmentsAllowed, .sortedKeys, .prettyPrinted]) throws -> Data {
-        try data[route].json(options)
+        try (data as Any?)[route].json(options)
     }
 }
