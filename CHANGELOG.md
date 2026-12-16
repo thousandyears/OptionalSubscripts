@@ -5,7 +5,7 @@
 ### Typed values
 
 - `Any?.Store.stream(_:as:)` yields the value at a route as a `T?`: the current value first, then each change, nil where there is no value or it is not a `T`. The stream is `Sendable`. The untyped `stream(_:)` is unchanged, and both can watch the same route.
-- Where `T` is `Decodable`, a value that is not a `T` but has the shape of one is decoded: a dictionary with the keys of a `Codable` struct, say. That is what a typed value looks like once it has been restored from storage. `get(_:as:)` does the same for a `Decodable` type, so a `get` that used to throw a casting error for such a value now returns it.
+- Where `T` is `Decodable`, a value that is not a `T` but has the shape of one is decoded: a dictionary with the keys of a `Codable` struct, say. `get(_:as:)` does the same for a `Decodable` type, so a `get` that used to throw a casting error for such a value now returns it.
 
 ### Swift 6
 

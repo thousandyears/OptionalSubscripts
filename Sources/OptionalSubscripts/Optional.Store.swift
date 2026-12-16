@@ -197,14 +197,14 @@ import Foundation
 
 public extension Optional.Store where Wrapped == Any {
     
-    /// The value at the route as a `T`, then each change to it. A value that is not a `T` but has the shape of one,
-    /// as a value restored from storage has, is decoded. Yields nil where there is no value, or it is neither.
+    /// The value at the route as a `T`, then each change to it. A value that is not a `T` but has the shape of one is
+    /// decoded. Yields nil where there is no value, or it is neither.
     @inlinable func stream<T>(_ route: Location..., as type: T.Type, bufferingPolicy: AsyncStream<T?>.Continuation.BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<T?> where T: Decodable & Sendable {
         stream(route, as: T.self, bufferingPolicy: bufferingPolicy)
     }
     
-    /// The value at the route as a `T`, then each change to it. A value that is not a `T` but has the shape of one,
-    /// as a value restored from storage has, is decoded. Yields nil where there is no value, or it is neither.
+    /// The value at the route as a `T`, then each change to it. A value that is not a `T` but has the shape of one is
+    /// decoded. Yields nil where there is no value, or it is neither.
     func stream<T, Route>(_ route: Route, as type: T.Type, bufferingPolicy: AsyncStream<T?>.Continuation.BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<T?> where T: Decodable & Sendable, Route: Collection, Route.Index == Int, Route.Element == Location {
         AsyncStream(bufferingPolicy: bufferingPolicy) { continuation in
             self.insert(continuation, for: route) { ($0 as Any?).decoded(as: T.self) }
