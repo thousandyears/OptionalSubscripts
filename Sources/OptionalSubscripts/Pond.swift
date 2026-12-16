@@ -64,10 +64,16 @@ public extension Optional.Pond where Wrapped == Any {
     typealias Stream = AsyncFlatMapSequence<AsyncStream<AsyncStream<Value>>, AsyncStream<Value>>
     typealias BufferingPolicy = AsyncStream<Value>.Continuation.BufferingPolicy
 
+    /// The values at the route, from the source that serves it: the current value once the source has gushed, then each change.
+    ///
+    /// A route no source serves is a stream that finishes at once, without a value: the source's mapping for the route
+    /// named no source (nil), ended, or threw, before it had named one. A subscriber can tell that from a served route
+    /// with no value there, which yields nil and stays open.
     @inlinable nonisolated func stream(_ route: Location..., bufferingPolicy: BufferingPolicy = .bufferingNewest(1)) -> Stream {
         stream(route, bufferingPolicy: bufferingPolicy)
     }
     
+    /// The values at the route, from the source that serves it. A route no source serves is a stream that finishes at once.
     nonisolated func stream<Route>(_ route: Route, bufferingPolicy: BufferingPolicy = .bufferingNewest(1)) -> Stream where Route: Collection, Route.Index == Int, Route.Element == Location {
         let route = Array(route)
         return AsyncStream { continuation in
@@ -83,13 +89,25 @@ public extension Optional.Pond where Wrapped == Any {
 
 private extension Optional.Pond where Wrapped == Any {
     
+    /// Follows the source's mapping for the route. Finishes the continuation if the mapping names no source,
+    /// ends or throws before it has named one.
     func stream(_ route: Route, to continuation: Continuation, limit: BufferingPolicy) async throws {
+        
+        var isServed = false
+        
+        defer {
+            if !isServed {
+                continuation.finish()
+            }
+        }
         
         for try await src in await source.source(of: route) {
             
             guard let src = src else {
-                return // TODO: error handling?
+                return
             }
+            
+            isServed = true
             
             connect(route, to: continuation, limit: limit, with: src.id, at: src.route)
         }

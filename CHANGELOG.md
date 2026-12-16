@@ -10,6 +10,7 @@
 
 - Fix: a route can be subscribed to again after its last subscriber left. Stopping a source left its route marked as served by it, so the next subscriber to that route was never connected (an assertion failure in a debug build, silence in a release build). Stopping a source now frees its route, and the next subscriber starts the source afresh.
 - Fix: a source with a cancelling grace period stops once the grace period passes with nobody listening. Its reference count stayed at 1 after the last subscriber left, so a subscriber that came back within the grace period took it to 2, and the source never stopped. The count now reaches 0, and a subscriber within the grace period reuses the live source and is counted once.
+- Fix: a route no source serves says so. `stream(_:)` for such a route finishes at once, without a value, where it used to leave the subscriber waiting for ever. A `Geyser` says that no source serves a route with a first element of nil from `source(of:)`, or with a sequence that ends or throws without an element. A served route with no value there still yields nil and stays open, so the two can be told apart.
 
 ### Transaction isolation
 

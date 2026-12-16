@@ -133,6 +133,8 @@ protocol Geyser: Sendable {
 }
 ```
 
+A route no source serves is a stream that finishes at once, without a value: `source(of:)` says so with a first element of nil, or with a sequence that ends or throws without an element.
+
 And a bunch of other (hopefully) useful new API.
 
 (Decent documentation and an overall statement of purpose is forthcoming 😜)

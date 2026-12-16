@@ -12,5 +12,9 @@ public protocol Geyser: Sendable {
 
     func stream(_ gush: GushID) async -> Gushes
     
+    /// The source that serves the route, and each source that replaces it.
+    ///
+    /// A first element of nil says that no source serves the route, and so does a sequence that ends or throws
+    /// without an element: the subscriber's stream then finishes at once.
     func source(of route: Optional<Any>.Route) async -> GushToRouteMapping
 }

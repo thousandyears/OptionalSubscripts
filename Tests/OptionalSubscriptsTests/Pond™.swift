@@ -158,6 +158,30 @@ final class Pond™: Hopes {
         return await first.value
     }
 
+    func test_a_route_no_source_serves_finishes_at_once() async throws {
+
+        for mapping in [Dry.Mapping.namesNoSource, .ends, .fails] {
+
+            let pond = Any?.Pond(source: Dry(mapping: mapping))
+            let finished = expectation(description: "\(mapping)")
+            let heard = ValueStore(0)
+
+            let subscriber = Task {
+                for await _ in pond.stream("way", "to", "my", "heart") {
+                    await heard.inout{ $0 += 1 }
+                }
+                finished.fulfill()
+            }
+
+            await fulfillment(of: [finished], timeout: 1)
+            subscriber.cancel()
+
+            await hope(that: heard.value) == 0
+            await hope(that: pond.sourceIDs.isEmpty) == true
+            await hope(that: pond.gushSources.isEmpty) == true
+        }
+    }
+
     func test_live_mapping_update() async throws {
 		
 		let db = Database()
@@ -284,6 +308,40 @@ extension Pond™ {
                 }
                 continuation.onTermination = { @Sendable _ in
                     ƒ.cancel()
+                }
+            }
+        }
+    }
+
+    /// A geyser with no source for any route.
+    struct Dry: Geyser {
+
+        enum Mapping: Sendable {
+            /// The mapping yields nil and stays open.
+            case namesNoSource
+            /// The mapping finishes without an element.
+            case ends
+            /// The mapping throws without an element.
+            case fails
+        }
+
+        struct Failure: Error {}
+
+        typealias Gushes = AsyncStream<(any Sendable)?>
+        typealias GushToRouteMapping = AsyncThrowingStream<(id: String, route: Route)?, Error>
+
+        let mapping: Mapping
+
+        func stream(_ gush: String) async -> Gushes {
+            AsyncStream{ $0.finish() }
+        }
+
+        func source(of route: Route) async -> GushToRouteMapping {
+            AsyncThrowingStream { continuation in
+                switch mapping {
+                case .namesNoSource: continuation.yield(nil)
+                case .ends: continuation.finish()
+                case .fails: continuation.finish(throwing: Failure())
                 }
             }
         }
