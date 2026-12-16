@@ -107,6 +107,9 @@ public extension Optional.Store where Wrapped == Any {
     }
     
     func batch(_ updates: BatchUpdates) {
+        guard transactionLevel == 0 else {
+            return transactionUpdates[transactionLevel, default: []].append(contentsOf: updates)
+        }
         var routes: Set<Route> = []
         for (route, value) in updates {
             data[route] = value

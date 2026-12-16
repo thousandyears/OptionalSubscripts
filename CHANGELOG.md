@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Transactions
+
+- Behaviour change: `Any?.Store.batch(_:)` called inside a transaction now joins the transaction: it is applied when the outermost transaction commits, and dropped if its transaction throws. Before, it was applied at once and survived a rollback.
+
 ### Typed values
 
 - `Any?.Store.stream(_:as:)` yields the value at a route as a `T?`: the current value first, then each change, nil where there is no value or it is not a `T`. The stream is `Sendable`. The untyped `stream(_:)` is unchanged, and both can watch the same route.
