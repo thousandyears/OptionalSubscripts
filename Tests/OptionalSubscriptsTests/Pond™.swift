@@ -84,6 +84,80 @@ final class Pond™: Hopes {
         await hope(that: eventually{ await pond.gushSources["v/1.0/way/to"]?.referenceCount == nil }) == true
     }
     
+    func test_a_route_can_be_subscribed_to_again_after_its_last_subscriber_left() async throws {
+
+        let db = Database()
+        let pond = Any?.Pond(source: db)
+
+        await db.store.set("v/1.0/way/to", "my", "heart", to: "❤️")
+
+        await hope(that: firstHeart(in: pond)) == "❤️"
+
+        // the last subscriber left, so the source is stopped and its route is free
+        await hope(that: eventually{ await pond.gushSources["v/1.0/way/to"] == nil }) == true
+        await hope(that: eventually{ await pond.sourceIDs[["way", "to"]] == nil }) == true
+
+        await db.store.set("v/1.0/way/to", "my", "heart", to: "💛")
+
+        await hope(that: firstHeart(in: pond)) == "💛"
+        await hope(that: db.streamCount) == 2
+    }
+
+    func test_a_subscriber_within_the_grace_period_reuses_the_live_source() async throws {
+
+        let db = Database()
+        let pond = Any?.Pond(source: db)
+        let grace = 0.5
+
+        await pond.setCancellingGracePeriod(to: grace)
+        await db.store.set("v/1.0/way/to", "my", "heart", to: "❤️")
+
+        await hope(that: firstHeart(in: pond)) == "❤️"
+
+        // nobody is listening, and the source lives on for the grace period
+        await hope(that: eventually{ await pond.gushSources["v/1.0/way/to"]?.cancelTimestamp != nil }) == true
+        await hope(that: pond.gushSources["v/1.0/way/to"]?.referenceCount) == 0
+
+        let heard = expectation()
+        let again = Task {
+            for await heart in pond.stream("way", "to", "my", "heart").filter(String?.self) {
+                hope(heart) == "❤️"
+                heard.fulfill()
+            }
+        }
+        await fulfillment(of: [heard], timeout: 1)
+
+        await hope(that: pond.gushSources["v/1.0/way/to"]?.referenceCount) == 1
+        await hope(that: pond.gushSources["v/1.0/way/to"]?.cancelTimestamp) == nil
+        await hope(that: db.streamCount) == 1
+
+        // the grace period that began when the first subscriber left does not stop a source in use
+        try await Task.sleep(seconds: grace * 1.5)
+        await hope(that: pond.gushSources["v/1.0/way/to"]?.referenceCount) == 1
+
+        again.cancel()
+
+        // the last subscriber left again, and this time nobody came back
+        await hope(that: eventually(within: grace * 6){ await pond.gushSources["v/1.0/way/to"] == nil }) == true
+        await hope(that: db.streamCount) == 1
+    }
+
+    /// The first heart a new subscriber hears, or nil if it hears none within the time.
+    func firstHeart(in pond: Any?.Pond<Database>, within seconds: Double = 1) async -> String? {
+        let heard = expectation()
+        let first = ValueStore<String?>(nil)
+        let task = Task {
+            for await heart in pond.stream("way", "to", "my", "heart").filter(String?.self) {
+                await first.set(to: heart)
+                heard.fulfill()
+                break
+            }
+        }
+        await fulfillment(of: [heard], timeout: seconds)
+        task.cancel()
+        return await first.value
+    }
+
     func test_live_mapping_update() async throws {
 		
 		let db = Database()
@@ -176,6 +250,9 @@ extension Pond™ {
         let gushRouteCount = 2
         
         let store = Any?.Store()
+
+        /// How many times a gush stream has been asked for: once per source started.
+        private(set) var streamCount = 0
 		
 		nonisolated func route(for route: Route, version: Int) -> Route {
 			let key = "v/\(version).0/\(route.prefix(2).joined(separator: "/"))"
@@ -187,7 +264,8 @@ extension Pond™ {
         }
         
         func stream(_ gush: String) async -> Gushes {
-            await store.stream(.key(gush))
+            streamCount += 1
+            return await store.stream(.key(gush))
         }
         
         func source(of route: Route) async -> GushToRouteMapping {

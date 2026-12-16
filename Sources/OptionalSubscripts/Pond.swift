@@ -22,9 +22,11 @@ public extension Optional where Wrapped == Any {
             public fileprivate(set) var referenceCount: UInt = 0
             
             let task: Task<(), Error>
+            let route: Route
             
-            init(task: Task<(), Error>, pending: PendingContinuation) {
+            init(task: Task<(), Error>, route: Route, pending: PendingContinuation) {
                 self.task = task
+                self.route = route
                 self.pendingContinuations = [pending]
             }
         }
@@ -121,6 +123,7 @@ private extension Optional.Pond where Wrapped == Any {
             sourceIDs[gushRoute] = id
             gushSources[id] = GushSource(
                 task: task,
+                route: gushRoute,
                 pending: PendingContinuation(route: route, limit: limit, continuation: continuation)
             )
         }
@@ -169,9 +172,9 @@ private extension Optional.Pond where Wrapped == Any {
             assert(change < 0, "😱 Reference counting (\(change)) of non existant sourece '\(id)'")
             return
         }
-        let result = Int(o.referenceCount) + change
+        let result = max(0, Int(o.referenceCount) + change)
+        gushSources[id]?.referenceCount = UInt(result)
         if result > 0 {
-            gushSources[id]?.referenceCount = UInt(result)
             gushSources[id]?.cancelTimestamp = nil
         }
         else if cancellingGracePeriodInNanoseconds > 0 {
@@ -192,8 +195,15 @@ private extension Optional.Pond where Wrapped == Any {
         }
     }
     
+    /// Stops the source and frees its route, so that the next subscriber to the route starts the source afresh.
     func cancel(task id: Source.GushID) {
-        gushSources.removeValue(forKey: id)?.task.cancel()
+        guard let gushSource = gushSources.removeValue(forKey: id) else {
+            return
+        }
+        gushSource.task.cancel()
+        if sourceIDs[gushSource.route] == id {
+            sourceIDs[gushSource.route] = nil
+        }
     }
 }
 

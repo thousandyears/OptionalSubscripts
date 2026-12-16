@@ -6,6 +6,11 @@
 
 - Fix: a subscriber to a route is told of a write at any depth below it. Before, a subscriber to the whole store (`stream()`) heard nothing of `set("a", "b", to: 1)`: the routes above a write stopped short of the empty route for any route longer than one.
 
+### Pond
+
+- Fix: a route can be subscribed to again after its last subscriber left. Stopping a source left its route marked as served by it, so the next subscriber to that route was never connected (an assertion failure in a debug build, silence in a release build). Stopping a source now frees its route, and the next subscriber starts the source afresh.
+- Fix: a source with a cancelling grace period stops once the grace period passes with nobody listening. Its reference count stayed at 1 after the last subscriber left, so a subscriber that came back within the grace period took it to 2, and the source never stopped. The count now reaches 0, and a subscriber within the grace period reuses the live source and is counted once.
+
 ### Transaction isolation
 
 - Fix: a write from another task no longer joins an open `Any?.Store` transaction. `transaction(_:)` suspends while its closure runs, and a `set` or `batch` that arrived from another task in that time was folded into the transaction: lost if it threw, and applied as part of its change set if it committed.
