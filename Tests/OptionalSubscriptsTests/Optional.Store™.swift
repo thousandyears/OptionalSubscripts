@@ -510,12 +510,72 @@ extension OptionalStore™ {
             _ = try await o.get("heart", "colour", as: Heart.self)
             hope.less("Expected a casting error")
         } catch {
-            guard
-                let error = error as? Any?.Store.Error,
-                case .casting = error
-            else {
+            guard error is any CastingFailure else {
                 return hope.less("Unexpected: \(error)")
             }
         }
     }
+
+    func test_failed_get_names_its_route() async throws {
+        let o = Any?.Store()
+        await o.set("a", "b", to: 1)
+        for attempt in 0..<2 {
+            do {
+                if attempt == 0 {
+                    _ = try await o.get("a", "b", as: String.self)
+                } else {
+                    _ = try await o.get("a", "b", as: NotDecodable.self)
+                }
+                hope.less("Expected a casting error")
+            } catch let error as CastingError<(any Sendable)?> {
+                hope(error.route) == ["a", "b"]
+                hope("\(error)".contains("route: [a, b]")) == true
+            } catch {
+                hope.less("Unexpected: \(error)")
+            }
+        }
+    }
+
+    func test_failed_get_exposes_the_value() async throws {
+        let o = Any?.Store()
+        await o.set("a", to: 1)
+        do {
+            _ = try await o.get("a", as: String.self)
+            hope.less("Expected a casting error")
+        } catch let error as CastingError<(any Sendable)?> {
+            hope(error.value as? Int) == 1
+            hope(error.from == Int.self) == true
+            hope(error.to == String.self) == true
+        } catch {
+            hope.less("Unexpected: \(error)")
+        }
+    }
+
+    func test_failed_get_of_a_type_that_is_not_decodable_exposes_the_value() async throws {
+        struct Plain {}
+        let o = Any?.Store()
+        await o.set("a", to: 1)
+        do {
+            _ = try await o.get("a", as: Plain.self)
+            hope.less("Expected a casting error")
+        } catch let error as CastingError<(any Sendable)?> {
+            hope(error.value as? Int) == 1
+        } catch {
+            hope.less("Unexpected: \(error)")
+        }
+    }
+
+    func test_one_catch_for_every_casting_failure() async throws {
+        let o = Any?.Store()
+        await o.set("a", to: 1)
+        var caught: [any CastingFailure] = []
+        do { _ = try await o.get("a", as: String.self) } catch let error as any CastingFailure { caught.append(error) }
+        do { let any: Any? = 1; let _: String = try any.cast() } catch let error as any CastingFailure { caught.append(error) }
+        hope(caught.count) == 2
+        hope(caught.allSatisfy{ $0.to == String.self }) == true
+        hope(caught[0] is CastingError<(any Sendable)?>) == true
+        hope(caught[1] is CastingError<String>) == true
+    }
 }
+
+private struct NotDecodable {}

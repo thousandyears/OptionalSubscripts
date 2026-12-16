@@ -149,7 +149,7 @@ public extension Publisher {
     @inlinable func cast<A>(to: A.Type = A.self) -> Publishers.TryMap<Self, A> {
         tryMap { o in
             guard let a = o as? A else {
-                throw CastingError(value: o, to: A.self)
+                throw CastingError(describing: o, to: A.self)
             }
             return a
         }

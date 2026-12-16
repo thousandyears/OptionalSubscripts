@@ -10,7 +10,7 @@ public extension Castable {
 
     func cast<A>(to: A.Type = A.self) throws -> A {
         guard let a = self as? A else {
-            throw CastingError(value: self, to: A.self)
+            throw CastingError(describing: self, to: A.self)
         }
         return a
     }
@@ -20,22 +20,40 @@ public extension Castable {
     }
 }
 
-public struct CastingError: Error {
-    
-    public let value: String
+/// Every `CastingError`, whatever value it carries.
+public protocol CastingFailure: Error {
+    var from: Any.Type { get }
+    var to: Any.Type { get }
+}
+
+public struct CastingError<Value: Sendable>: CastingFailure {
+
+    public let value: Value
     public let from: Any.Type
     public let to: Any.Type
-    
-    public init<A>(value: Any?, to: A.Type) {
-        self.value = String(describing: value as Any)
-        self.from = type(of: value)
-        self.to = A.self
+    /// Where in a store the value was read, when it was read from one.
+    public let route: Optional<Any>.Route?
+
+    public init(value: Value, from: Any.Type, to: Any.Type, route: Optional<Any>.Route? = nil) {
+        self.value = value
+        self.from = from
+        self.to = to
+        self.route = route
+    }
+}
+
+public extension CastingError where Value == String {
+
+    /// For a value that is not known to be `Sendable`: carries its description.
+    init<A>(describing value: Any?, to: A.Type) {
+        self.init(value: String(describing: value as Any), from: type(of: value), to: A.self)
     }
 }
 
 extension CastingError: CustomStringConvertible {
 
     public var description: String {
-        "\(CastingError.self)(from: \(from), to: \(to), value: \(value))"
+        let at = route.map { ", route: \($0)" } ?? ""
+        return "\(CastingError.self)(from: \(from), to: \(to), value: \(value)\(at))"
     }
 }

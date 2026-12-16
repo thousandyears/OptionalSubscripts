@@ -131,7 +131,7 @@ public extension Dictionary.Store {
             throw Error.nilAt(key: key)
         }
         guard let a = any as? A else {
-            throw Error.casting(key: key, from: type(of: any), to: A.self)
+            throw CastingError<(any Sendable)?>(value: any, from: type(of: any), to: A.self)
         }
         return a
     }
@@ -141,6 +141,5 @@ public extension Dictionary.Store {
     
     enum Error: Swift.Error {
         case nilAt(key: Key)
-        case casting(key: Key, from: Any.Type, to: Any.Type)
     }
 }

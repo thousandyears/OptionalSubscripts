@@ -50,7 +50,7 @@ Values that cross into or out of a store are now `(any Sendable)?` where they we
 - `Dictionary.Store` exists only where `Key` and `Value` are `Sendable`. `ValueStore` requires a `Sendable` value.
 - `BidirectionalCollection.get(_:)` over `(Key, Value?)` pairs requires `Sendable` keys and values, because the error it throws carries the key.
 - `AsyncSequence.publisher()` and `AsyncSequencePublisher` require a `Sendable` sequence with `Sendable` elements.
-- `CastingError.value` is a `String` describing the value, where it was the value as `Any?`. `Optional<Any>.JSONSerializationError.notValidJSONObject` carries a `String` in the same way. An `Error` must be `Sendable` and the value might not be.
+- `CastingError` is generic over its `Sendable` value, and every one conforms to the new `CastingFailure` protocol (`from`, `to`), so `catch let error as any CastingFailure` catches them all. The `Any?` subscripts and `cast` throw `CastingError<String>` carrying a description of the value, where it was the value as `Any?`, because an `Error` must be `Sendable` and that value might not be. `Any?.Store.get` and `Dictionary.Store.get` throw `CastingError<(any Sendable)?>` carrying the value itself and, from `Any?.Store`, the `route` it was read at, in place of the `casting` case of their `Error`, which is removed. `Optional<Any>.JSONSerializationError.notValidJSONObject` carries a `String` like the first.
 - The `publisher(for:)` methods still return `AnyPublisher<Any?, Never>`, now marked `sending`.
 
 #### Fixes

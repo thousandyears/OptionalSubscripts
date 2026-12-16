@@ -197,7 +197,7 @@ public extension Optional.Store where Wrapped == Any {
             throw Error.nilAt(route: Array(route))
         }
         guard let a = try? Optional(any).cast(to: A.self) else {
-            throw Error.casting(route: Array(route), from: type(of: any), to: A.self)
+            throw CastingError(value: Optional(any).uncheckedSendable, from: type(of: any), to: A.self, route: Array(route))
         }
         return a
     }
@@ -233,7 +233,7 @@ public extension Optional.Store where Wrapped == Any {
             throw Error.nilAt(route: Array(route))
         }
         guard let value = Optional(any).decoded(as: T.self) else {
-            throw Error.casting(route: Array(route), from: Swift.type(of: any), to: T.self)
+            throw CastingError(value: Optional(any).uncheckedSendable, from: Swift.type(of: any), to: T.self, route: Array(route))
         }
         return value
     }
@@ -262,7 +262,6 @@ public extension Optional.Store where Wrapped == Any {
     
     enum Error: Swift.Error {
         case nilAt(route: Route)
-        case casting(route: Route, from: Any.Type, to: Any.Type)
     }
 }
 

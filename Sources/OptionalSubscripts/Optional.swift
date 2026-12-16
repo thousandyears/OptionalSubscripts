@@ -37,7 +37,7 @@ extension Optional: Castable where Wrapped == Any {
 
     public func cast<A>(to: A.Type = A.self) throws -> A {
         guard let a = recursivelyFlatMapped as? A else {
-            throw CastingError(value: self, to: A.self)
+            throw CastingError(describing: self, to: A.self)
         }
         return a
     }
