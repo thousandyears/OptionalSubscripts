@@ -68,7 +68,7 @@ final class DictionaryStore™: Hopes {
             }
         }.store(in: &bag)
         
-		await waitForExpectations(timeout: 1)
+		await fulfillment(of: [promise], timeout: 1)
         
         await hope(that: o.dictionary) == [
             "heart": "💚",
@@ -100,7 +100,7 @@ final class DictionaryStore™: Hopes {
 
         await o.batch(batch)
         
-		await waitForExpectations(timeout: 1)
+		await fulfillment(of: [promise], timeout: 1)
 		
         await hope(that: o.dictionary) == [
             "x": 3,
@@ -146,7 +146,7 @@ final class DictionaryStore™: Hopes {
             }
         }
         
-		await waitForExpectations(timeout: 1)
+		await fulfillment(of: [promise], timeout: 1)
 		
         await hope(that: o.dictionary) == ["x": 3, "y": 3]
     }

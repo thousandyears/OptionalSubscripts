@@ -87,24 +87,25 @@ for await heart in pond.stream("way", "to", "my", "heart").filter(String?.self) 
 
 hearts == "❤️💛💚🤍"
 
-await pond.gushSources["v/1.0/way/to"]?.referenceCount == nil
-await pond.gushSources["v/2.0/way/to"]?.referenceCount == 1
+// the loop has ended and nobody is listening, so both sources are soon stopped:
+await pond.gushSources["v/1.0/way/to"] == nil
+await pond.gushSources["v/2.0/way/to"] == nil
 
 ```
 
 ... where:
 ```swift
-protocol Geyser {
+protocol Geyser: Sendable {
 
-    associatedtype GushID: Hashable
+    associatedtype GushID: Hashable & Sendable
     
-    associatedtype Gushes: AsyncSequence where Gushes.Element == Any?
+    associatedtype Gushes: AsyncSequence & Sendable where Gushes.Element == (any Sendable)?
     
-    associatedtype GushToRouteMapping: AsyncSequence where GushToRouteMapping.Element == (id: GushID, route: Optional<Any>.Route)?
+    associatedtype GushToRouteMapping: AsyncSequence & Sendable where GushToRouteMapping.Element == (id: GushID, route: Optional<Any>.Route)?
 
     func stream(_ gush: GushID) async -> Gushes
     
-    func source<Route>(of route: Route) async -> GushToRouteMapping where Route: Collection, Route.Index == Int, Route.Element == Optional<Any>.Location
+    func source(of route: Optional<Any>.Route) async -> GushToRouteMapping
 }
 ```
 

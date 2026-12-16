@@ -53,7 +53,7 @@ final class OptionalStore™: Hopes {
             }
         }.store(in: &bag)
         
-        await waitForExpectations(timeout: 1)
+        await fulfillment(of: [promise], timeout: 1)
     }
     
     func test_update_upstream() async throws {
@@ -125,6 +125,40 @@ final class OptionalStore™: Hopes {
 
 extension OptionalStore™ {
     
+    func test_unchecked_sendable() async throws {
+        
+        final class Heart: Sendable {
+            let colour = "❤️"
+        }
+        
+        hope(MemoryLayout<Any?>.size) == MemoryLayout<(any Sendable)?>.size
+        hope(MemoryLayout<Any?>.alignment) == MemoryLayout<(any Sendable)?>.alignment
+        
+        let string: Any? = "❤️"
+        let dictionary: Any? = ["a": 1, "b": [2, 3]] as [String: any Sendable]
+        let heart: Any? = Heart()
+        let none: Any? = nil
+        
+        hope(string.uncheckedSendable as? String) == "❤️"
+        hope((dictionary.uncheckedSendable as Any?)["b", 1] as? Int) == 3
+        hope((heart.uncheckedSendable as? Heart)?.colour) == "❤️"
+        hope.true(none.uncheckedSendable == nil)
+        
+        let o = Any?.Store()
+        
+        await o.set("a", to: ["b": Heart(), "c": 3] as [String: any Sendable])
+        
+        let colour = await Task.detached {
+            for await heart in await o.stream("a", "b") {
+                return (heart as? Heart)?.colour
+            }
+            return nil
+        }.value
+        
+        hope(colour) == "❤️"
+        try await hope(that: o.get("a", "c")) == 3
+    }
+    
     func test_10_000_subscriptions() async throws {
         
         let routes = Any?.RandomRoutes(
@@ -155,10 +189,10 @@ extension OptionalStore™ {
             await o.set(route, to: "✅")
         }
         
-        await waitForExpectations(timeout: 1)
+        await fulfillment(of: [promise], timeout: 1)
         
-        let original = try await o.data.json().string()
-        let copy = try await o2.data.json().string()
+        let original = try await o.json().string()
+        let copy = try await o2.json().string()
         
         hope(copy) == original
     }
@@ -202,9 +236,9 @@ extension OptionalStore™ {
                 promise.low.fulfill()
             }
             
-            await waitForExpectations(timeout: 1)
+            await fulfillment(of: [promise.high, promise.low], timeout: 1)
             
-            try await results.append(o.data.json())
+            try await results.append(o.json())
         }
         
         hope.true(results.dropFirst().allSatisfy{ $0 == results.first! })
@@ -224,7 +258,7 @@ extension OptionalStore™ {
         let o2 = Any?.Store()
         
         let count = ValueStore((o: 0, o2: 0))
-        let bb = ValueStore(Any?.none)
+        let bb = ValueStore((any Sendable)?.none)
         
         let bbRoute: Route = ["b", "b"]
         
@@ -261,14 +295,14 @@ extension OptionalStore™ {
             promise.fulfill()
         }
         
-        await waitForExpectations(timeout: 10)
+        await fulfillment(of: [promise], timeout: 10)
         
-        let unbatched = try await o.data.json(.sortedKeys)
-        let batched = try await o2.data.json(.sortedKeys)
+        let unbatched = try await o.json(.sortedKeys)
+        let batched = try await o2.json(.sortedKeys)
         hope(unbatched) == batched
         
-        let bbUnbatched = try await o.data[bbRoute].json(.sortedKeys)
-        let bbBatched = try await bb.value.json(.sortedKeys)
+        let bbUnbatched = try await o.json(at: bbRoute, .sortedKeys)
+        let bbBatched = try await (bb.value as Any?).json(.sortedKeys)
         
         hope(bbBatched) == bbUnbatched
         await hope(that: count.value.o2) == 2  // initial nil, followed by the batch update
@@ -322,13 +356,13 @@ extension OptionalStore™ {
             promise.fulfill()
         }
         
-        await waitForExpectations(timeout: 10)
+        await fulfillment(of: [promise], timeout: 10)
 
-        let unbatched = try await o.data.json(.sortedKeys)
-        let batched = try await o2.data.json(.sortedKeys)
+        let unbatched = try await o.json(.sortedKeys)
+        let batched = try await o2.json(.sortedKeys)
         hope(unbatched) == batched
         
-        let bbUnbatched = try await o.data[bbRoute].json(.sortedKeys)
+        let bbUnbatched = try await o.json(at: bbRoute, .sortedKeys)
         let bbBatched = try bb.json(.sortedKeys)
         
         hope(bbBatched) == bbUnbatched
@@ -376,7 +410,7 @@ extension OptionalStore™ {
         
         try await hope(that: o[]) == ["x": 3, "y": 3]
         
-        await waitForExpectations(timeout: 1)
+        await fulfillment(of: [promise], timeout: 1)
     }
     
     func test_transaction_level() async throws {

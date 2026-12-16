@@ -2,7 +2,7 @@
 // github.com/screensailor 2021
 //
 
-public extension Dictionary {
+public extension Dictionary where Key: Sendable, Value: Sendable {
     
     actor Store {
         

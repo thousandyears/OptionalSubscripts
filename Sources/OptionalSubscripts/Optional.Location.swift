@@ -6,7 +6,7 @@ public extension Optional where Wrapped == Any {
     
     typealias Route = [Location]
 
-    enum Location {
+    enum Location: Sendable {
         case index(Int)
         case key(String)
     }
@@ -130,7 +130,7 @@ import GameplayKit
 
 public extension Optional where Wrapped == Any {
     
-    struct RandomRoutes {
+    struct RandomRoutes: Sendable {
         
         public var keys: [String]
         public var indices: [Int]

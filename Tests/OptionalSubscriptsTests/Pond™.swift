@@ -30,15 +30,18 @@ final class Pond™: Hopes {
             case "❤️": await db.store.set("v/1.0/way/to", "my", "heart", to: "💛")
             case "💛": await db.store.set("v/1.0/way/to", "my", "heart", to: "💚")
             case "💚": await db.setVersion(to: "v/2.0/")
-            case "🤍": break loop
+            case "🤍":
+                await hope(that: pond.gushSources["v/1.0/way/to"]?.referenceCount) == nil
+                await hope(that: eventually{ await pond.gushSources["v/2.0/way/to"]?.referenceCount == 1 }) == true
+                break loop
             default:   hope.less("Unexpected: \(heart as Any)")
             }
         }
 
         hope(hearts) == "❤️💛💚🤍"
         
-        await hope(that: pond.gushSources["v/1.0/way/to"]?.referenceCount) == nil
-        await hope(that: pond.gushSources["v/2.0/way/to"]?.referenceCount) == 1
+        // nobody is listening any more, so the source that replaced the first is stopped too
+        await hope(that: eventually{ await pond.gushSources["v/2.0/way/to"] == nil }) == true
     }
     
     func test_reference_counting() async throws {
@@ -70,27 +73,23 @@ final class Pond™: Hopes {
             }
         }
 
-		await waitForExpectations(timeout: 1)
+		await fulfillment(of: [promise.red, promise.blue], timeout: 1)
         
         await hope(that: pond.gushSources["v/1.0/way/to"]?.referenceCount) == 2
         
         red.cancel()
-        await Task.yield()
         
-        await hope(that: pond.gushSources["v/1.0/way/to"]?.referenceCount) == 1
+        await hope(that: eventually{ await pond.gushSources["v/1.0/way/to"]?.referenceCount == 1 }) == true
         
         blue.cancel()
-        await Task.yield()
         
-        await hope(that: pond.gushSources["v/1.0/way/to"]?.referenceCount) == nil
+        await hope(that: eventually{ await pond.gushSources["v/1.0/way/to"]?.referenceCount == nil }) == true
     }
     
     func test_live_mapping_update() async throws {
 		
 		let db = Database()
 		let pond = Any?.Pond(source: db)
-		var bag: Set<AnyCancellable> = []
-		
 		let rnd = Any?.RandomRoutes(
 			keys: ["a", "b", "c"],
 			indices: [],
@@ -110,24 +109,27 @@ final class Pond™: Hopes {
 
         actor Result {
 			
-			@Published var values: [Optional<Any>.Route: String?] = [:]
+			var values: [Optional<Any>.Route: String?] = [:]
+			var promise: (count: Int, expectation: XCTestExpectation)?
 			
 			func set(_ route: Optional<Any>.Route, to value: String?) {
 				values[route] = value
+				if let promise, values.count == promise.count {
+					promise.expectation.fulfill()
+					self.promise = nil
+				}
 			}
 			
-			func clear() {
+			func clear(thenFulfill expectation: XCTestExpectation, at count: Int) {
 				values = [:]
+				promise = (count, expectation)
 			}
 		}
 		
 		let result = Result()
-		var promise: Optional = expectation()
+		let first = expectation()
 		
-        await result.$values.map(\.count).filter{ $0 == routes.count }.sink { count in
-			promise?.fulfill()
-			promise = nil
-		}.store(in: &bag)
+		await result.clear(thenFulfill: first, at: routes.count)
 
 		for route in routes {
 			Task.detached {
@@ -137,25 +139,25 @@ final class Pond™: Hopes {
 			}
 		}
 
-		await waitForExpectations(timeout: 1)
+		await fulfillment(of: [first], timeout: 1)
 
 		for route in routes {
 			let v1 = db.route(for: route, version: 1)
 			let v3 = db.route(for: route, version: 3)
-			let l = await db.store.data[v1] as? String == "✅ v1"
-			let r = await db.store.data[v3] as? String == "✅ v3"
+			let l = (try? await db.store.get(v1, as: String.self)) == "✅ v1"
+			let r = (try? await db.store.get(v3, as: String.self)) == "✅ v3"
 			hope(l) == r
 		}
 		
 		let v1 = await result.values
 		hope.true(v1.compactMap(\.value).allSatisfy{ $0 == "✅ v1" })
 		
-        await result.clear()
-        promise = expectation()
+        let second = expectation()
+        await result.clear(thenFulfill: second, at: routes.count)
         
         await db.setVersion(to: "v/3.0/")
         
-        await waitForExpectations(timeout: 1)
+        await fulfillment(of: [second], timeout: 1)
         
         let v3 = await result.values
         
@@ -168,38 +170,41 @@ extension Pond™ {
     
     actor Database: Geyser {
         
-        typealias Gushes = AsyncStream<Any?>
+        typealias Gushes = AsyncStream<(any Sendable)?>
         typealias GushToRouteMapping = AsyncStream<(id: String, route: Route)?>
         
-        @Published var version = "v/1.0/"
+        let version = ValueStore("v/1.0/")
         
-        var gushRouteCount = 2
+        let gushRouteCount = 2
         
-        var store = Any?.Store()
+        let store = Any?.Store()
 		
 		nonisolated func route(for route: Route, version: Int) -> Route {
 			let key = "v/\(version).0/\(route.prefix(2).joined(separator: "/"))"
 			return [.key(key)] + route.dropFirst(2)
 		}
         
-        func setVersion(to version: String) {
-            self.version = version
+        func setVersion(to version: String) async {
+            await self.version.set(to: version)
         }
         
         func stream(_ gush: String) async -> Gushes {
             await store.stream(.key(gush))
         }
         
-        func source<Route>(of route: Route) async -> GushToRouteMapping where Route: Collection, Route.Index == Int, Route.Element == Optional<Any>.Location {
-            AsyncStream { continuation in
+        func source(of route: Route) async -> GushToRouteMapping {
+            let versions = await version.stream()
+            return AsyncStream { continuation in
                 guard route.count >= gushRouteCount else {
                     continuation.yield(nil)
                     return
                 }
-                let ƒ = $version.sink{ version in
-                    let route = route.prefix(self.gushRouteCount)
-                    let gush = version + route.map(\.description).joined(separator: "/")
-                    continuation.yield((gush, Array(route)))
+                let route = Array(route.prefix(gushRouteCount))
+                let ƒ = Task {
+                    for await version in versions {
+                        let gush = version + route.map(\.description).joined(separator: "/")
+                        continuation.yield((gush, route))
+                    }
                 }
                 continuation.onTermination = { @Sendable _ in
                     ƒ.cancel()

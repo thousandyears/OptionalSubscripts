@@ -19,6 +19,6 @@ final class ValueActor™: Hopes {
         await o.set(to: "💛")
         await o.set(to: "💚")
 
-        await waitForExpectations(timeout: 1)
+        await fulfillment(of: [promise], timeout: 1)
     }
 }

@@ -6,21 +6,22 @@ public extension Optional where Wrapped == Any {
     
     actor Store {
         
-        public typealias BatchUpdates = [(Route, Any?)]
+        public typealias Value = (any Sendable)?
+        public typealias BatchUpdates = [(Route, Value)]
         public typealias TransactionLevel = UInt
         
-        public var data: Any?
+        public private(set) var data: Any?
         
         public private(set) var transactionLevel: TransactionLevel = 0
         public private(set) var transactionUpdates: [TransactionLevel: BatchUpdates] = [:]
         
         typealias ID = UInt
-        typealias Subject = [ID: AsyncStream<Any?>.Continuation]
+        typealias Subject = [ID: AsyncStream<Value>.Continuation]
         
         var count: UInt = 0
         var subscriptions = Tree<Location, Subject>()
         
-        public init(_ data: Any? = nil) {
+        public init(_ data: Value = nil) {
             self.data = data
         }
     }
@@ -28,13 +29,13 @@ public extension Optional where Wrapped == Any {
 
 public extension Optional.Store where Wrapped == Any {
     
-    typealias BufferingPolicy = AsyncStream<Any?>.Continuation.BufferingPolicy
+    typealias BufferingPolicy = AsyncStream<Value>.Continuation.BufferingPolicy
     
-    @inlinable func stream(_ route: Location..., bufferingPolicy: BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<Any?> {
+    @inlinable func stream(_ route: Location..., bufferingPolicy: BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<Value> {
         stream(route, bufferingPolicy: bufferingPolicy)
     }
     
-    func stream<Route>(_ route: Route, bufferingPolicy: BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<Any?> where Route: Collection, Route.Index == Int, Route.Element == Location {
+    func stream<Route>(_ route: Route, bufferingPolicy: BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<Value> where Route: Collection, Route.Index == Int, Route.Element == Location {
         AsyncStream(bufferingPolicy: bufferingPolicy) { continuation in
             self.insert(continuation, for: route)
         }
@@ -43,8 +44,9 @@ public extension Optional.Store where Wrapped == Any {
 
 private extension Optional.Store where Wrapped == Any {
     
-    func insert<Route>(_ continuation: AsyncStream<Any?>.Continuation, for route: Route) where Route: Collection, Route.Index == Int, Route.Element == Location {
-        continuation.yield(data[route])
+    func insert<Route>(_ continuation: AsyncStream<Value>.Continuation, for route: Route) where Route: Collection, Route.Index == Int, Route.Element == Location {
+        let route = Array(route)
+        continuation.yield(data[route].uncheckedSendable)
         let id = count + 1
         count = id
         subscriptions[route, inserting: Subject()][id] = continuation
@@ -101,7 +103,7 @@ public extension Optional.Store where Wrapped == Any {
         }
         for route in routes.sorted(by: <) {
             guard let subject: Subject = subscriptions[route] else { continue }
-            let value = data[route]
+            let value = data[route].uncheckedSendable
             subject.values.forEach { $0.yield(value) }
         }
     }
@@ -109,11 +111,11 @@ public extension Optional.Store where Wrapped == Any {
 
 public extension Optional.Store where Wrapped == Any {
     
-    @inlinable func set(_ route: Location..., to value: Any?) {
+    @inlinable func set(_ route: Location..., to value: Value) {
         set(route, to: value)
     }
     
-    func set<Route>(_ route: Route, to value: Any?) where Route: Collection, Route.Index == Int, Route.Element == Location {
+    func set<Route>(_ route: Route, to value: Value) where Route: Collection, Route.Index == Int, Route.Element == Location {
         guard transactionLevel == 0 else {
             return transactionUpdates[transactionLevel, default: []].append((Array(route), value))
         }
@@ -124,19 +126,19 @@ public extension Optional.Store where Wrapped == Any {
 
 extension Optional.Store where Wrapped == Any {
     
-    func didSet<Route>(_ route: Route, to value: Any?) where Route: Collection, Route.Index == Int, Route.Element == Location {
+    func didSet<Route>(_ route: Route, to value: Value) where Route: Collection, Route.Index == Int, Route.Element == Location {
         for route in route.lineage.reversed() {
             guard let subject: Subject = subscriptions[route] else {
                 continue
             }
-            let data = data[route]
+            let data = data[route].uncheckedSendable
             subject.values.forEach { $0.yield(data) }
         }
         subscriptions[route]?.traverse { subroute, subject in
             guard let subject = subject else {
                 return
             }
-            let data = value[subroute]
+            let data = (value as Any?)[subroute].uncheckedSendable
             subject.values.forEach { $0.yield(data) }
         }
     }
@@ -180,5 +182,16 @@ public extension Optional.Store where Wrapped == Any {
     enum Error: Swift.Error {
         case nilAt(route: Route)
         case casting(route: Route, from: Any.Type, to: Any.Type)
+    }
+}
+
+extension Optional where Wrapped == Any {
+    
+    /// The same value as `(any Sendable)?`. The caller guarantees that it was `Sendable` when it was stored.
+    var uncheckedSendable: (any Sendable)? {
+        // Unchecked because Swift has no dynamic cast to a marker protocol. `Sendable` has no witness table,
+        // so `Any?` and `(any Sendable)?` share one layout. Every value in a `Store` entered through an
+        // `(any Sendable)?` parameter, which is what makes handing it back as one sound.
+        unsafeBitCast(self, to: (any Sendable)?.self)
     }
 }

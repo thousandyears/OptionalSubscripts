@@ -15,7 +15,7 @@ public extension Optional where Wrapped == Any {
         public private(set) var sourceIDs: [Route: Source.GushID] = [:]
         public private(set) var gushSources: [Source.GushID: GushSource] = [:]
 
-        public class GushSource {
+        public struct GushSource: Sendable {
             
             public fileprivate(set) var pendingContinuations: [PendingContinuation]?
             public fileprivate(set) var cancelTimestamp: DispatchTime?
@@ -29,7 +29,7 @@ public extension Optional where Wrapped == Any {
             }
         }
 
-        public struct PendingContinuation {
+        public struct PendingContinuation: Sendable {
             
             public let route: Route
             public let limit: BufferingPolicy
@@ -37,7 +37,8 @@ public extension Optional where Wrapped == Any {
             let continuation: Continuation
         }
         
-        public typealias Continuation = AsyncStream<AsyncStream<Any?>>.Continuation
+        public typealias Value = (any Sendable)?
+        public typealias Continuation = AsyncStream<AsyncStream<Value>>.Continuation
 
         public init(source: Source, store: Optional<Any>.Store = .init()) {
             self.source = source
@@ -58,17 +59,21 @@ public extension Optional.Pond where Wrapped == Any {
     typealias Route = Optional<Any>.Route
     typealias Location = Optional<Any>.Location
     
-    typealias Stream = AsyncFlatMapSequence<AsyncStream<AsyncStream<Any?>>, AsyncStream<Any?>>
-    typealias BufferingPolicy = AsyncStream<Any?>.Continuation.BufferingPolicy
+    typealias Stream = AsyncFlatMapSequence<AsyncStream<AsyncStream<Value>>, AsyncStream<Value>>
+    typealias BufferingPolicy = AsyncStream<Value>.Continuation.BufferingPolicy
 
     @inlinable nonisolated func stream(_ route: Location..., bufferingPolicy: BufferingPolicy = .bufferingNewest(1)) -> Stream {
         stream(route, bufferingPolicy: bufferingPolicy)
     }
     
     nonisolated func stream<Route>(_ route: Route, bufferingPolicy: BufferingPolicy = .bufferingNewest(1)) -> Stream where Route: Collection, Route.Index == Int, Route.Element == Location {
-        AsyncStream { continuation in
-            Task {
+        let route = Array(route)
+        return AsyncStream { continuation in
+            let task = Task {
                 try await stream(route, to: continuation, limit: bufferingPolicy)
+            }
+            continuation.onTermination = { @Sendable _ in
+                task.cancel()
             }
         }.flatMap{ $0 }
     }
@@ -76,7 +81,7 @@ public extension Optional.Pond where Wrapped == Any {
 
 private extension Optional.Pond where Wrapped == Any {
     
-    func stream<Route>(_ route: Route, to continuation: Continuation, limit: BufferingPolicy) async throws where Route: Collection, Route.Index == Int, Route.Element == Location {
+    nonisolated func stream(_ route: Route, to continuation: Continuation, limit: BufferingPolicy) async throws {
         
         for try await src in await source.source(of: route) {
             
@@ -84,52 +89,64 @@ private extension Optional.Pond where Wrapped == Any {
                 return // TODO: error handling?
             }
             
-            switch sourceIDs[src.route] {
-                
-            case let id? where id == src.id:
-                guard let gushSource = gushSources[src.id] else {
-                    assertionFailure("Missing gush source \(src.id)")
-                    return
-                }
-                if gushSource.pendingContinuations == nil {
-                    yield(route, to: continuation, limit: limit, with: src.id)
-                } else {
-                    gushSource.pendingContinuations?.append(
-                        PendingContinuation(route: Array(route), limit: limit, continuation: continuation)
-                    )
-                }
-                
-            case let id?: // where id != src.id:
-                cancel(task: id) // TODO: route counting?
-                fallthrough
-                
-            default:
-                let task = Task {
-                    for try await gush in await source.stream(src.id) {
-                        await store.set(src.route, to: gush)
-                        guard let gushSource = gushSources[src.id] else {
-                            assertionFailure("Missing gush source \(src.id)")
-                            return
-                        }
-                        if let pending = gushSource.pendingContinuations {
-                            gushSource.pendingContinuations = nil
-                            for o in pending {
-                                yield(o.route, to: o.continuation, limit: o.limit, with: src.id)
-                            }
-                        }
-                    }
-                }
-                sourceIDs[src.route] = src.id
-                gushSources[src.id] = GushSource(
-                    task: task,
-                    pending: PendingContinuation(route: Array(route), limit: limit, continuation: continuation)
+            await connect(route, to: continuation, limit: limit, with: src.id, at: src.route)
+        }
+    }
+    
+    func connect(_ route: Route, to continuation: Continuation, limit: BufferingPolicy, with id: Source.GushID, at gushRoute: Route) {
+        
+        switch sourceIDs[gushRoute] {
+            
+        case id?:
+            guard let gushSource = gushSources[id] else {
+                assertionFailure("Missing gush source \(id)")
+                return
+            }
+            if gushSource.pendingContinuations == nil {
+                yield(route, to: continuation, limit: limit, with: id)
+            } else {
+                gushSources[id]?.pendingContinuations?.append(
+                    PendingContinuation(route: route, limit: limit, continuation: continuation)
                 )
+            }
+            
+        case let other?:
+            cancel(task: other) // TODO: route counting?
+            fallthrough
+            
+        default:
+            let task = Task {
+                try await gush(from: id, to: gushRoute)
+            }
+            sourceIDs[gushRoute] = id
+            gushSources[id] = GushSource(
+                task: task,
+                pending: PendingContinuation(route: route, limit: limit, continuation: continuation)
+            )
+        }
+    }
+    
+    nonisolated func gush(from id: Source.GushID, to gushRoute: Route) async throws {
+        for try await gush in await source.stream(id) {
+            await store.set(gushRoute, to: gush)
+            await didGush(from: id)
+        }
+    }
+    
+    func didGush(from id: Source.GushID) {
+        guard let gushSource = gushSources[id] else {
+            return // cancelled while this gush was on its way
+        }
+        if let pending = gushSource.pendingContinuations {
+            gushSources[id]?.pendingContinuations = nil
+            for o in pending {
+                yield(o.route, to: o.continuation, limit: o.limit, with: id)
             }
         }
     }
     
-    func yield<Route>(_ route: Route, to continuation: Continuation, limit: BufferingPolicy, with source: Source.GushID) where Route: Collection, Route.Index == Int, Route.Element == Location {
-        let stream = AsyncStream<Any?>{ continuation in
+    func yield(_ route: Route, to continuation: Continuation, limit: BufferingPolicy, with source: Source.GushID) {
+        let stream = AsyncStream<Value>{ continuation in
             count(for: source, of: +1)
             let task = Task {
                 for await o in await store.stream(route, bufferingPolicy: limit) {
@@ -154,14 +171,17 @@ private extension Optional.Pond where Wrapped == Any {
         }
         let result = Int(o.referenceCount) + change
         if result > 0 {
-            o.referenceCount = UInt(result)
-            o.cancelTimestamp = nil
+            gushSources[id]?.referenceCount = UInt(result)
+            gushSources[id]?.cancelTimestamp = nil
         }
         else if cancellingGracePeriodInNanoseconds > 0 {
-            o.cancelTimestamp = .now()
-            Task { [t = o.cancelTimestamp, sleep = cancellingGracePeriodInNanoseconds] in
-                try await Task.sleep(nanoseconds: sleep)
-                guard o.cancelTimestamp == t else {
+            let timestamp = DispatchTime.now()
+            gushSources[id]?.cancelTimestamp = timestamp
+            Task { [sleep = cancellingGracePeriodInNanoseconds] in
+                guard
+                    (try? await Task.sleep(nanoseconds: sleep)) != nil,
+                    gushSources[id]?.cancelTimestamp == timestamp
+                else {
                     return
                 }
                 cancel(task: id)
