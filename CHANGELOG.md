@@ -35,7 +35,7 @@ A transaction is now a scope with a list of writes of its own, where it was a le
 
 ### Swift 6
 
-The package now builds in the Swift 6 language mode with strict concurrency checking and no warnings. `swift-tools-version` is 6.0. The platform minimums are now macOS 15 and iOS 18, where they were macOS 11 and iOS 14. Two things need them: `Mutex`, from the `Synchronization` module, guards the state of a Combine subscription in place of an `NSLock` and an unchecked `Sendable` conformance, and an actor can iterate an `AsyncSequence` without leaving its isolation, which is how `Pond` follows its source.
+The package now builds in the Swift 6 language mode with strict concurrency checking and no warnings. `swift-tools-version` is 6.0. The platform minimums are now macOS 15 and iOS 18, where they were macOS 11 and iOS 14. One thing needs them: an actor can iterate an `AsyncSequence` without leaving its isolation, which is how `Pond` follows its source.
 
 Values that cross into or out of a store are now `(any Sendable)?` where they were `Any?`. A store hands the same value to every subscriber, each on its own task, so only `Sendable` values are safe to store. `Optional<Any>.Store.Value` and `Optional<Any>.Pond.Value` name the type.
 
@@ -49,14 +49,11 @@ Values that cross into or out of a store are now `(any Sendable)?` where they we
 - `Geyser` refines `Sendable`. `GushID`, `Gushes` and `GushToRouteMapping` must be `Sendable`, `Gushes.Element` is `(any Sendable)?`, and `source(of:)` takes an `Optional<Any>.Route` where it took any collection of locations.
 - `Dictionary.Store` exists only where `Key` and `Value` are `Sendable`. `ValueStore` requires a `Sendable` value.
 - `BidirectionalCollection.get(_:)` over `(Key, Value?)` pairs requires `Sendable` keys and values, because the error it throws carries the key.
-- `AsyncSequence.publisher()` and `AsyncSequencePublisher` require a `Sendable` sequence with `Sendable` elements.
 - `CastingError` is generic over its `Sendable` value, and every one conforms to the new `CastingFailure` protocol (`from`, `to`), so `catch let error as any CastingFailure` catches them all. The `Any?` subscripts and `cast` throw `CastingError<String>` carrying a description of the value, where it was the value as `Any?`, because an `Error` must be `Sendable` and that value might not be. `Any?.Store.get` and `Dictionary.Store.get` throw `CastingError<(any Sendable)?>` carrying the value itself and, from `Any?.Store`, the `route` it was read at, in place of the `casting` case of their `Error`, which is removed. `Optional<Any>.JSONSerializationError.notValidJSONObject` carries a `String` like the first.
-- The `publisher(for:)` methods still return `AnyPublisher<Any?, Never>`, now marked `sending`.
+- The Combine bridge is removed: `publisher(for:)` on `Any?.Store`, `Any?.Pond` and `Dictionary.Store`, `AsyncSequence.publisher()`, `AsyncSequencePublisher`, and `filter(_:)` and `cast(to:)` on `Publisher`. Handing values to a Combine subscriber from a task needed an unsafe opt-out of concurrency checking. Observe with `stream(_:)`, which is an `AsyncSequence`: `for await value in await store.stream("a", "b")`. `filter(_:)` and `cast(to:)` on `AsyncSequence` are unchanged.
 
 #### Fixes
 
 - `Pond`: a stream that outlives its cancelled source no longer stops the process in debug builds.
 - `Pond`: when the consumer of a stream leaves, the task that follows the route mapping is cancelled. Before, it ran for the life of the process and kept alive any source the mapping had switched to, so that source was never stopped.
-- `AsyncSequence.publisher()`: a subscriber that asks for elements a few at a time gets each element of the sequence once, in order. Before, each new request made a new iterator, so a sequence that starts again for each iterator was delivered from its start again.
-- `AsyncSequence.cast(to:)` and `Publisher.cast(to:)` report the element that failed to cast. They reported the sequence or publisher itself.
-- `AsyncSequencePublisher` adds each new demand to the outstanding demand, as Combine specifies, and no longer starts a second iteration while one is running.
+- `AsyncSequence.cast(to:)` reports the element that failed to cast. It reported the sequence itself.

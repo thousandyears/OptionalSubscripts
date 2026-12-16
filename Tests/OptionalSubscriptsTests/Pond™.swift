@@ -4,8 +4,6 @@
 
 @testable import OptionalSubscripts
 
-import Combine
-
 final class Pond™: Hopes {
     
     typealias Route = Optional<Any>.Route

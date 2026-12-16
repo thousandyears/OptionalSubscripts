@@ -36,7 +36,7 @@ try 📦[\.["one"][2]["three"]] == 4
 
 ```
 
-The package includes `Any?.Store` actor with routed streams, publishers, batch updates and atomic transactions:
+The package includes `Any?.Store` actor with routed streams, batch updates and atomic transactions:
 ```swift
 let o = Any?.Store()
 

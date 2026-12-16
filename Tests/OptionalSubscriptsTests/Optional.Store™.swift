@@ -29,33 +29,6 @@ final class OptionalStore™: Hopes {
         }
     }
     
-    func test_publisher() async throws {
-        
-        let o = Any?.Store()
-        let route = ["way", "to", "my", "heart"] as Route
-        
-        await o.set(route, to: "?")
-        
-        var bag: Set<AnyCancellable> = []
-        let promise = expectation()
-        
-        await o.publisher(for: route).filter(String.self).sink { heart in
-            Task {
-                switch heart {
-                    case "?":  await o.set(route, to: "❤️")
-                    case "❤️": await o.set(route, to: "💛")
-                    case "💛": await o.set(route, to: "💚")
-                    case "💚": promise.fulfill()
-                    default:
-                        hope.less("Unexpected: '\(heart as Any)'")
-                        promise.fulfill()
-                }
-            }
-        }.store(in: &bag)
-        
-        await fulfillment(of: [promise], timeout: 1)
-    }
-    
     func test_update_upstream() async throws {
         
         let o = Any?.Store()
@@ -309,78 +282,11 @@ extension OptionalStore™ {
         await hope(that: count.value.o) == 678 // not batched
     }
     
-    func test_batch_with_publisher() async throws {
-        
-        let routes = Any?.RandomRoutes(
-            keys: "abc".map(String.init),
-            indices: Array(1...2),
-            keyBias: 0.8,
-            length: 3...12,
-            seed: 4
-        ).generate(count: 10_000)
-        
-        let o = Any?.Store()
-        let o2 = Any?.Store()
-        
-        var bag: Set<AnyCancellable> = []
-        var count = (o: 0, o2: 0)
-        var bb: Any?
-        
-        let bbRoute: Route = ["b", "b"]
-        
-        await o.publisher(for: bbRoute, bufferingPolicy: .unbounded).sink { o in
-            count.o += 1
-        }.store(in: &bag)
-        
-        await o2.publisher(for: bbRoute, bufferingPolicy: .unbounded).sink { o in
-            count.o2 += 1
-            bb = o
-        }.store(in: &bag)
-        
-        let promise = expectation()
-        
-        Task {
-            
-            var updates = BatchUpdates()
-            
-            for route in routes {
-                updates.append((route, "✅"))
-                await o.set(route, to: "✅")
-                await Task.yield()
-            }
-            
-            await o2.batch(updates)
-            
-            await Task.yield()
-            
-            promise.fulfill()
-        }
-        
-        await fulfillment(of: [promise], timeout: 10)
-
-        let unbatched = try await o.json(.sortedKeys)
-        let batched = try await o2.json(.sortedKeys)
-        hope(unbatched) == batched
-        
-        let bbUnbatched = try await o.json(at: bbRoute, .sortedKeys)
-        let bbBatched = try bb.json(.sortedKeys)
-        
-        hope(bbBatched) == bbUnbatched
-        hope(count.o2) == 2  // initial nil, followed by the batch update
-        hope(count.o) == 678 // not batched
-    }
-
     func test_transaction() async throws {
         
         let o = Any?.Store()
         
-        let promise = expectation()
-        var bag: Set<AnyCancellable> = []
-        
-        await o.publisher(for: "x", bufferingPolicy: .unbounded).filter(Int?.self).prefix(2).collect().sink { o in
-            hope(o) == [nil, 3]
-            promise.fulfill()
-        }.store(in: &bag)
+        let stream = await o.stream("x", as: Int.self, bufferingPolicy: .unbounded)
         
         await o.transaction { o in
             
@@ -410,7 +316,11 @@ extension OptionalStore™ {
         
         try await hope(that: o[]) == ["x": 3, "y": 3]
         
-        await fulfillment(of: [promise], timeout: 1)
+        var heard: [Int?] = []
+        for await x in stream.prefix(2) {
+            heard.append(x)
+        }
+        hope(heard) == [nil, 3]
     }
     
     func test_transaction_level() async throws {
