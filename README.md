@@ -58,6 +58,19 @@ await o.set("me", to: [nil, nil, ["you": "💚"]])
 
 ```
 
+A stream can carry the type of its values:
+```swift
+struct Heart: Codable, Sendable {
+    var colour: String
+}
+
+await o.set("heart", to: Heart(colour: "red"))
+
+for await heart in await o.stream("heart", as: Heart.self) {
+    // heart is a Heart?, nil where there is no value or it is not a Heart
+}
+```
+
 The package also includes `Any?.Pond` actor that turns a chunky data source (like a document-oriented database) into routed data streams of arbitrary granularity:
 
 ```swift 

@@ -16,7 +16,7 @@ public extension Optional where Wrapped == Any {
         public private(set) var transactionUpdates: [TransactionLevel: BatchUpdates] = [:]
         
         typealias ID = UInt
-        typealias Subject = [ID: AsyncStream<Value>.Continuation]
+        typealias Subject = [ID: @Sendable (Value) -> ()]
         
         var count: UInt = 0
         var subscriptions = Tree<Location, Subject>()
@@ -37,19 +37,34 @@ public extension Optional.Store where Wrapped == Any {
     
     func stream<Route>(_ route: Route, bufferingPolicy: BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<Value> where Route: Collection, Route.Index == Int, Route.Element == Location {
         AsyncStream(bufferingPolicy: bufferingPolicy) { continuation in
-            self.insert(continuation, for: route)
+            self.insert(continuation, for: route) { $0 }
+        }
+    }
+}
+
+public extension Optional.Store where Wrapped == Any {
+    
+    /// The value at the route as a `T`, then each change to it. Yields nil where there is no value, or it is not a `T`.
+    @inlinable func stream<T>(_ route: Location..., as type: T.Type, bufferingPolicy: AsyncStream<T?>.Continuation.BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<T?> where T: Sendable {
+        stream(route, as: T.self, bufferingPolicy: bufferingPolicy)
+    }
+    
+    /// The value at the route as a `T`, then each change to it. Yields nil where there is no value, or it is not a `T`.
+    func stream<T, Route>(_ route: Route, as type: T.Type, bufferingPolicy: AsyncStream<T?>.Continuation.BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<T?> where T: Sendable, Route: Collection, Route.Index == Int, Route.Element == Location {
+        AsyncStream(bufferingPolicy: bufferingPolicy) { continuation in
+            self.insert(continuation, for: route) { $0 as? T }
         }
     }
 }
 
 private extension Optional.Store where Wrapped == Any {
     
-    func insert<Route>(_ continuation: AsyncStream<Value>.Continuation, for route: Route) where Route: Collection, Route.Index == Int, Route.Element == Location {
+    func insert<T, Route>(_ continuation: AsyncStream<T>.Continuation, for route: Route, as typed: @escaping @Sendable (Value) -> T) where T: Sendable, Route: Collection, Route.Index == Int, Route.Element == Location {
         let route = Array(route)
-        continuation.yield(data[route].uncheckedSendable)
+        continuation.yield(typed(data[route].uncheckedSendable))
         let id = count + 1
         count = id
-        subscriptions[route, inserting: Subject()][id] = continuation
+        subscriptions[route, inserting: Subject()][id] = { continuation.yield(typed($0)) }
         continuation.onTermination = { @Sendable [weak self] termination in
             guard let self = self else { return }
             Task {
@@ -104,7 +119,7 @@ public extension Optional.Store where Wrapped == Any {
         for route in routes.sorted(by: <) {
             guard let subject: Subject = subscriptions[route] else { continue }
             let value = data[route].uncheckedSendable
-            subject.values.forEach { $0.yield(value) }
+            subject.values.forEach { $0(value) }
         }
     }
 }
@@ -132,14 +147,14 @@ extension Optional.Store where Wrapped == Any {
                 continue
             }
             let data = data[route].uncheckedSendable
-            subject.values.forEach { $0.yield(data) }
+            subject.values.forEach { $0(data) }
         }
         subscriptions[route]?.traverse { subroute, subject in
             guard let subject = subject else {
                 return
             }
             let data = (value as Any?)[subroute].uncheckedSendable
-            subject.values.forEach { $0.yield(data) }
+            subject.values.forEach { $0(data) }
         }
     }
 }
@@ -176,6 +191,61 @@ public extension Optional.Store where Wrapped == Any {
         return a
     }
 }
+
+#if canImport(Foundation)
+import Foundation
+
+public extension Optional.Store where Wrapped == Any {
+    
+    /// The value at the route as a `T`, then each change to it. A value that is not a `T` but has the shape of one,
+    /// as a value restored from storage has, is decoded. Yields nil where there is no value, or it is neither.
+    @inlinable func stream<T>(_ route: Location..., as type: T.Type, bufferingPolicy: AsyncStream<T?>.Continuation.BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<T?> where T: Decodable & Sendable {
+        stream(route, as: T.self, bufferingPolicy: bufferingPolicy)
+    }
+    
+    /// The value at the route as a `T`, then each change to it. A value that is not a `T` but has the shape of one,
+    /// as a value restored from storage has, is decoded. Yields nil where there is no value, or it is neither.
+    func stream<T, Route>(_ route: Route, as type: T.Type, bufferingPolicy: AsyncStream<T?>.Continuation.BufferingPolicy = .bufferingNewest(1)) -> AsyncStream<T?> where T: Decodable & Sendable, Route: Collection, Route.Index == Int, Route.Element == Location {
+        AsyncStream(bufferingPolicy: bufferingPolicy) { continuation in
+            self.insert(continuation, for: route) { ($0 as Any?).decoded(as: T.self) }
+        }
+    }
+    
+    /// The value at the route as a `T`, decoded if it is not a `T` but has the shape of one.
+    @inlinable func get<T>(_ route: Location..., as type: T.Type = T.self) throws -> T where T: Decodable {
+        try get(route)
+    }
+    
+    /// The value at the route as a `T`, decoded if it is not a `T` but has the shape of one.
+    func get<T, Route>(_ route: Route, as type: T.Type = T.self) throws -> T where T: Decodable, Route: Collection, Route.Index == Int, Route.Element == Location {
+        guard let any = data[route] else {
+            throw Error.nilAt(route: Array(route))
+        }
+        guard let value = Optional(any).decoded(as: T.self) else {
+            throw Error.casting(route: Array(route), from: Swift.type(of: any), to: T.self)
+        }
+        return value
+    }
+}
+
+extension Optional where Wrapped == Any {
+    
+    /// This value as a `T`, by casting where it is one and by decoding where it has the shape of one.
+    func decoded<T>(as type: T.Type = T.self) -> T? where T: Decodable {
+        if let value = self as? T {
+            return value
+        }
+        guard
+            let self,
+            JSONSerialization.isValidJSONObject([self]),
+            let json = try? JSONSerialization.data(withJSONObject: [self])
+        else {
+            return nil
+        }
+        return try? JSONDecoder().decode([T].self, from: json).first
+    }
+}
+#endif
 
 public extension Optional.Store where Wrapped == Any {
     

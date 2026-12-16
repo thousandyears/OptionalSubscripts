@@ -447,3 +447,75 @@ private actor Heard {
     var values: [Int?] = []
     func append(_ value: Int?) { values.append(value) }
 }
+
+extension OptionalStore™ {
+    
+    struct Heart: Codable, Equatable, Sendable {
+        var colour: String
+        var size: Int
+    }
+    
+    func test_typed_stream() async throws {
+        
+        let o = Any?.Store()
+        
+        await o.set("a", "b", to: 1)
+        
+        let typed = await o.stream("a", "b", as: Int.self, bufferingPolicy: .unbounded)
+        let untyped = await o.stream("a", "b", bufferingPolicy: .unbounded)
+        
+        await o.set("a", "b", to: "❤️")
+        await o.set("a", to: ["b": 2])
+        await o.set("a", to: nil)
+        
+        let ints = await Task.detached {
+            await typed.prefix(4).reduce(into: []) { $0.append($1) }
+        }.value
+        
+        var any: [String] = []
+        for await o in untyped.prefix(4) {
+            any.append(o.map{ "\($0)" } ?? "nil")
+        }
+        
+        hope(ints) == [1, nil, 2, nil]
+        hope(any) == ["1", "❤️", "2", "nil"]
+    }
+    
+    func test_typed_stream_of_codable() async throws {
+        
+        let o = Any?.Store()
+        let red = Heart(colour: "red", size: 1)
+        let blue = Heart(colour: "blue", size: 2)
+        
+        await o.set("heart", to: red)
+        
+        let hearts = await o.stream("heart", as: Heart.self, bufferingPolicy: .unbounded)
+        
+        await o.set("heart", to: ["colour": "blue", "size": 2] as [String: any Sendable])
+        await o.set("heart", to: ["colour": "green"])
+        await o.set("heart", "size", to: 3)
+        
+        var result: [Heart?] = []
+        for await heart in hearts.prefix(4) {
+            result.append(heart)
+        }
+        
+        hope(result) == [red, blue, nil, Heart(colour: "green", size: 3)]
+        
+        try await hope(that: o.get("heart", as: Heart.self)) == Heart(colour: "green", size: 3)
+        try await hope(that: o.get("heart", "size", as: Int.self)) == 3
+        try await hope(that: o.get("heart", "colour")) == "green"
+        
+        do {
+            _ = try await o.get("heart", "colour", as: Heart.self)
+            hope.less("Expected a casting error")
+        } catch {
+            guard
+                let error = error as? Any?.Store.Error,
+                case .casting = error
+            else {
+                return hope.less("Unexpected: \(error)")
+            }
+        }
+    }
+}
