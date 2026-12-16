@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Subscriptions
+
+- Fix: a subscriber to a route is told of a write at any depth below it. Before, a subscriber to the whole store (`stream()`) heard nothing of `set("a", "b", to: 1)`: the routes above a write stopped short of the empty route for any route longer than one.
+
 ### Transaction isolation
 
 - Fix: a write from another task no longer joins an open `Any?.Store` transaction. `transaction(_:)` suspends while its closure runs, and a `set` or `batch` that arrived from another task in that time was folded into the transaction: lost if it threw, and applied as part of its change set if it committed.
