@@ -36,7 +36,7 @@ try 📦[\.["one"][2]["three"]] == 4
 
 ```
 
-The package includes `Any?.Store` actor with routed streams, publishers, batch updates and atomic transactions:
+The package includes `Any?.Store` actor with routed streams, batch updates and atomic transactions:
 ```swift
 let o = Any?.Store()
 
@@ -57,6 +57,30 @@ await o.set("me", 2, to: ["you": "💛"])
 await o.set("me", to: [nil, nil, ["you": "💚"]])
 
 ```
+
+A stream can carry the type of its values:
+```swift
+struct Heart: Codable, Sendable {
+    var colour: String
+}
+
+await o.set("heart", to: Heart(colour: "red"))
+
+for await heart in await o.stream("heart", as: Heart.self) {
+    // heart is a Heart?, nil where there is no value or it is not a Heart
+}
+```
+
+A transaction is isolated. It belongs to the task that runs its closure and the tasks that closure starts. A `set`, `batch` or `transaction` from any other task is held until the outermost transaction ends, then applied in the order it arrived, as a change set of its own:
+```swift
+try await o.transaction { o in
+    await o.set("x", to: 1)                                // part of the transaction
+    await Task.detached { await o.set("y", to: 1) }.value  // held: applied when the transaction ends
+    throw CancellationError()                              // drops x, and y is still applied
+}
+```
+
+A nested transaction keeps its own writes: it hands them to the transaction around it when it ends, and drops them if it throws. Nested transactions may run at the same time. `Dictionary.Store` transactions follow the same rules.
 
 The package also includes `Any?.Pond` actor that turns a chunky data source (like a document-oriented database) into routed data streams of arbitrary granularity:
 
@@ -87,26 +111,31 @@ for await heart in pond.stream("way", "to", "my", "heart").filter(String?.self) 
 
 hearts == "❤️💛💚🤍"
 
-await pond.gushSources["v/1.0/way/to"]?.referenceCount == nil
-await pond.gushSources["v/2.0/way/to"]?.referenceCount == 1
+// the loop has ended and nobody is listening, so both sources are soon stopped:
+await pond.gushSources["v/1.0/way/to"] == nil
+await pond.gushSources["v/2.0/way/to"] == nil
 
 ```
 
 ... where:
 ```swift
-protocol Geyser {
+protocol Geyser: Sendable {
 
-    associatedtype GushID: Hashable
+    associatedtype GushID: Hashable & Sendable
     
-    associatedtype Gushes: AsyncSequence where Gushes.Element == Any?
+    associatedtype Gushes: AsyncSequence & Sendable where Gushes.Element == (any Sendable)?
     
-    associatedtype GushToRouteMapping: AsyncSequence where GushToRouteMapping.Element == (id: GushID, route: Optional<Any>.Route)?
+    associatedtype GushToRouteMapping: AsyncSequence & Sendable where GushToRouteMapping.Element == (id: GushID, route: Optional<Any>.Route)?
 
     func stream(_ gush: GushID) async -> Gushes
     
-    func source<Route>(of route: Route) async -> GushToRouteMapping where Route: Collection, Route.Index == Int, Route.Element == Optional<Any>.Location
+    func source(of route: Optional<Any>.Route) async -> GushToRouteMapping
 }
 ```
+
+A route no source serves is a stream that finishes at once, without a value: `source(of:)` says so with a first element of nil, or with a sequence that ends or throws without an element.
+
+A source runs while somebody is listening. When its gushes finish it is forgotten, and the next subscriber starts it afresh. When its gushes throw, its subscribers' streams finish. The streams do not throw: what a source or a mapping threw is read from `pond.failures`.
 
 And a bunch of other (hopefully) useful new API.
 

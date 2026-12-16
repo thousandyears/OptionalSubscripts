@@ -2,8 +2,6 @@
 // github.com/screensailor 2021
 //
 
-import Combine
-
 final class DictionaryStore™: Hopes {
     
     func test_stream() async throws {
@@ -39,53 +37,10 @@ final class DictionaryStore™: Hopes {
 		await hope(that: o.dictionary.count) == 2
     }
     
-    func test_publisher() async throws {
-        
-        let o = [String: String].Store()
-        var bag: Set<AnyCancellable> = []
-        let promise = expectation()
-        
-        await o.publisher(for: "heart").sink { heart in
-            Task {
-                switch heart
-                {
-                case nil:
-                    await o.set("heart", to: "❤️")
-                    
-                case "❤️":
-                    await o.set("heart", to: "💛")
-                    
-                case "💛":
-                    await o.set("fart",  to: "😱")
-                    await o.set("heart", to: "💚")
-                    
-                case "💚":
-                    promise.fulfill()
-                    
-                default:
-                    hope.less("Unexpected: '\(heart as Any)'")
-                }
-            }
-        }.store(in: &bag)
-        
-		await waitForExpectations(timeout: 1)
-        
-        await hope(that: o.dictionary) == [
-            "heart": "💚",
-            "fart": "😱"
-        ]
-    }
-
     func test_batch() async throws {
 
         let o = [String: Int].Store()
-        var bag: Set<AnyCancellable> = []
-        let promise = expectation()
-        
-        await o.publisher(for: "x", bufferingPolicy: .unbounded).prefix(2).collect().sink { callbacks in
-            hope(callbacks) == [nil, 3]
-            promise.fulfill()
-        }.store(in: &bag)
+        let stream = await o.stream("x", bufferingPolicy: .unbounded)
         
         var batch = [String: Int].Store.BatchUpdates()
 
@@ -100,7 +55,11 @@ final class DictionaryStore™: Hopes {
 
         await o.batch(batch)
         
-		await waitForExpectations(timeout: 1)
+        var heard: [Int?] = []
+        for await x in stream.prefix(2) {
+            heard.append(x)
+        }
+        hope(heard) == [nil, 3]
 		
         await hope(that: o.dictionary) == [
             "x": 3,
@@ -112,13 +71,7 @@ final class DictionaryStore™: Hopes {
 
         let o = [String: Int].Store()
         
-        let promise = expectation()
-        var bag: Set<AnyCancellable> = []
-        
-        await o.publisher(for: "x", bufferingPolicy: .unbounded).prefix(2).collect().sink { o in
-            hope(o) == [nil, 3]
-            promise.fulfill()
-        }.store(in: &bag)
+        let stream = await o.stream("x", bufferingPolicy: .unbounded)
 
         await o.transaction { store in
             
@@ -146,8 +99,12 @@ final class DictionaryStore™: Hopes {
             }
         }
         
-		await waitForExpectations(timeout: 1)
-		
+        var heard: [Int?] = []
+        for await x in stream.prefix(2) {
+            heard.append(x)
+        }
+        hope(heard) == [nil, 3]
+        
         await hope(that: o.dictionary) == ["x": 3, "y": 3]
     }
     

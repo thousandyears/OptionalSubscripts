@@ -8,17 +8,15 @@ final class ValueActor™: Hopes {
         
         let o = ValueStore("❤️")
         
-        let promise = expectation()
-        var bag: Set<AnyCancellable> = []
-        
-        await o.stream(bufferingPolicy: .unbounded).publisher().prefix(3).collect().sink { o in
-            hope(o) == ["❤️", "💛", "💚"]
-            promise.fulfill()
-        }.store(in: &bag)
+        let stream = await o.stream(bufferingPolicy: .unbounded)
         
         await o.set(to: "💛")
         await o.set(to: "💚")
 
-        await waitForExpectations(timeout: 1)
+        var heard: [String] = []
+        for await heart in stream.prefix(3) {
+            heard.append(heart)
+        }
+        hope(heard) == ["❤️", "💛", "💚"]
     }
 }

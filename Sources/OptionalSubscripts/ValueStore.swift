@@ -2,7 +2,7 @@
 // github.com/screensailor 2022
 //
 
-public actor ValueStore<Value> {
+public actor ValueStore<Value> where Value: Sendable {
     
     public var value: Value
     

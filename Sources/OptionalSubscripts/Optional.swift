@@ -37,7 +37,7 @@ extension Optional: Castable where Wrapped == Any {
 
     public func cast<A>(to: A.Type = A.self) throws -> A {
         guard let a = recursivelyFlatMapped as? A else {
-            throw CastingError(value: self, to: A.self)
+            throw CastingError(describing: self, to: A.self)
         }
         return a
     }
@@ -152,7 +152,7 @@ public extension Optional where Wrapped == Any {
     
     enum JSONSerializationError: Error {
         case isNil
-        case notValidJSONObject(Any)
+        case notValidJSONObject(String)
     }
     
     func json(_ options: JSONSerialization.WritingOptions = [.fragmentsAllowed, .sortedKeys, .prettyPrinted]) throws -> Data {
@@ -160,7 +160,7 @@ public extension Optional where Wrapped == Any {
             throw JSONSerializationError.isNil
         }
         guard JSONSerialization.isValidJSONObject([o]) else {
-            throw JSONSerializationError.notValidJSONObject(o)
+            throw JSONSerializationError.notValidJSONObject(String(describing: o))
         }
         return try JSONSerialization.data(withJSONObject: o, options: options)
     }
