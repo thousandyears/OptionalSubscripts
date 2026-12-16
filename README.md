@@ -80,6 +80,8 @@ try await o.transaction { o in
 }
 ```
 
+A nested transaction keeps its own writes: it hands them to the transaction around it when it ends, and drops them if it throws. Nested transactions may run at the same time. `Dictionary.Store` transactions follow the same rules.
+
 The package also includes `Any?.Pond` actor that turns a chunky data source (like a document-oriented database) into routed data streams of arbitrary granularity:
 
 ```swift 

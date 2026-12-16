@@ -1,5 +1,24 @@
 @testable import OptionalSubscripts
 
+/// Opened once, by one task, to let one waiting task continue.
+private struct Gate: Sendable {
+    
+    private let stream: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+    
+    init() {
+        (stream, continuation) = AsyncStream.makeStream()
+    }
+    
+    func open() {
+        continuation.yield()
+    }
+    
+    func wait() async {
+        for await _ in stream { break }
+    }
+}
+
 /// What a subscriber to a whole `Any?.Store` was told: one line each time, the data it was handed as `key=value`
 /// pairs in key order. The store tells such a subscriber once for each change set that writes a top-level key.
 final class Told: @unchecked Sendable {
@@ -177,12 +196,12 @@ final class Transactions™: Hopes {
         let o = Any?.Store()
         let told = await o.told()
         
-        let (gate, open) = AsyncStream<Void>.makeStream()
+        let release = Gate()
         var late: Task<Void, Never>?
         
         await o.transaction { o in
             late = Task {
-                for await _ in gate { break }
+                await release.wait()
                 await o.set("late", to: 1)
             }
         }
@@ -190,7 +209,7 @@ final class Transactions™: Hopes {
         do {
             try await o.transaction { o in
                 await o.set("a", to: 1)
-                open.yield()
+                release.open()
                 await late?.value
                 throw Failure()
             }
@@ -239,6 +258,211 @@ final class Transactions™: Hopes {
         hope(told.lines) == ["a=1", "a=1 x=1", "a=1 x=2", "a=1 x=3", "a=1 x=4"]
         try await hope(that: o.get()) == ["a": 1, "x": 4]
         await hope(that: o.held.count) == 0
+        await hope(that: o.isInTransaction) == false
+    }
+    
+    func test_dictionary_write_from_another_task_is_not_rolled_back_with_a_transaction() async throws {
+        
+        let o = [String: Int].Store()
+        
+        do {
+            try await o.transaction { o in
+                await o.set("a", to: 1)
+                await Task.detached { await o.set("b", to: 1) }.value
+                await Task.detached { await o.batch([("c", 1)]) }.value
+                throw Failure()
+            }
+            hope.less("Expected the transaction to throw")
+        } catch {}
+        
+        await hope(that: o.dictionary) == ["b": 1, "c": 1]
+    }
+    
+    func test_dictionary_write_from_another_task_is_applied_after_the_transaction() async throws {
+        
+        let o = [String: Int].Store()
+        
+        await o.transaction { o in
+            await o.set("x", to: 1)
+            await Task.detached { await o.set("x", to: 2) }.value
+            await Task.detached { await o.batch([("y", 2)]) }.value
+            await o.set("x", to: 3)
+            await o.batch([("y", 3)])
+            
+            // held until the transaction ends
+            await hope(that: o.dictionary) == [:]
+        }
+        
+        await hope(that: o.dictionary) == ["x": 2, "y": 2]
+    }
+    
+    func test_dictionary_transaction_from_another_task_waits_its_turn() async throws {
+        
+        let o = [String: Int].Store()
+        
+        var waiting: Task<Void, Never>?
+        
+        await o.transaction { o in
+            await o.set("x", to: 1)
+            waiting = Task.detached {
+                await o.transaction { o in
+                    await o.set("x", to: 2)
+                }
+            }
+            await hope(that: eventually { await o.held.count == 1 }) == true
+            await hope(that: o.transactionLevel) == 1
+            await o.set("x", to: 3)
+        }
+        await waiting?.value
+        
+        await hope(that: o.dictionary) == ["x": 2]
+        await hope(that: o.isInTransaction) == false
+    }
+    
+    func test_sibling_transactions_keep_their_own_writes() async throws {
+        
+        let o = Any?.Store()
+        let told = await o.told()
+        
+        let (committingOpened, throwingOpened, committingWrote, throwingEnded) = (Gate(), Gate(), Gate(), Gate())
+        
+        await o.transaction { o in
+            await o.set("outer", to: 1)
+            
+            async let committing: () = o.transaction { o in
+                committingOpened.open()
+                await throwingOpened.wait()
+                await o.set("before", to: 1)
+                committingWrote.open()
+                await throwingEnded.wait()
+                await o.set("after", to: 1)
+            }
+            async let throwing: () = {
+                await committingOpened.wait()
+                try? await o.transaction { o in
+                    throwingOpened.open()
+                    await committingWrote.wait()
+                    await o.set("thrown", to: 1)
+                    throw Failure()
+                }
+                throwingEnded.open()
+            }()
+            _ = await (committing, throwing)
+        }
+        
+        // what the committing sibling wrote before the other threw, and after, and nothing the other wrote
+        hope(told.lines) == ["after=1 before=1 outer=1"]
+    }
+    
+    func test_dictionary_sibling_transactions_keep_their_own_writes() async throws {
+        
+        let o = [String: Int].Store()
+        
+        let (committingOpened, throwingOpened, committingWrote, throwingEnded) = (Gate(), Gate(), Gate(), Gate())
+        
+        await o.transaction { o in
+            await o.set("outer", to: 1)
+            
+            async let committing: () = o.transaction { o in
+                committingOpened.open()
+                await throwingOpened.wait()
+                await o.set("committed", to: 1)
+                committingWrote.open()
+                await throwingEnded.wait()
+            }
+            async let throwing: () = {
+                await committingOpened.wait()
+                try? await o.transaction { o in
+                    throwingOpened.open()
+                    await committingWrote.wait()
+                    await o.set("thrown", to: 1)
+                    throw Failure()
+                }
+                throwingEnded.open()
+            }()
+            _ = await (committing, throwing)
+        }
+        
+        await hope(that: o.dictionary) == ["outer": 1, "committed": 1]
+    }
+    
+    func test_sibling_transactions_report_their_own_level() async throws {
+        
+        let o = Any?.Store()
+        
+        let (firstOpened, secondOpened) = (Gate(), Gate())
+        
+        await o.transaction { o in
+            async let first: () = o.transaction { o in
+                firstOpened.open()
+                await secondOpened.wait()
+                await hope(that: o.transactionLevel) == 2
+            }
+            async let second: () = {
+                await firstOpened.wait()
+                await o.transaction { o in
+                    await hope(that: o.transactionLevel) == 2
+                    secondOpened.open()
+                }
+            }()
+            _ = await (first, second)
+            await hope(that: o.transactionLevel) == 1
+        }
+        await hope(that: o.transactionLevel) == 0
+    }
+    
+    func test_task_that_outlives_a_nested_transaction_writes_to_the_one_around_it() async throws {
+        
+        let o = Any?.Store()
+        let told = await o.told()
+        
+        let release = Gate()
+        var late: Task<Void, Never>?
+        
+        await o.transaction { o in
+            await o.transaction { o in
+                await o.set("nested", to: 1)
+                late = Task {
+                    await release.wait()
+                    await o.set("late", to: 1)
+                    await hope(that: o.transactionLevel) == 1
+                }
+            }
+            release.open()
+            await late?.value
+            hope(told.lines) == []
+        }
+        
+        hope(told.lines) == ["late=1 nested=1"]
+    }
+    
+    func test_nested_transaction_that_outlives_the_outermost_is_its_own_change_set() async throws {
+        
+        let o = Any?.Store()
+        let told = await o.told()
+        
+        let (opened, release) = (Gate(), Gate())
+        var late: Task<Void, Never>?
+        
+        await o.transaction { o in
+            await o.set("a", to: 1)
+            late = Task {
+                await o.transaction { o in
+                    await o.set("late", to: 1)
+                    opened.open()
+                    await release.wait()
+                    await o.set("other", to: 1)
+                }
+            }
+            await opened.wait()
+        }
+        
+        hope(told.lines) == ["a=1"]
+        
+        release.open()
+        await late?.value
+        
+        hope(told.lines) == ["a=1", "a=1 late=1 other=1"]
         await hope(that: o.isInTransaction) == false
     }
 }

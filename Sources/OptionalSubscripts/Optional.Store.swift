@@ -12,24 +12,13 @@ public extension Optional where Wrapped == Any {
         
         public private(set) var data: Any?
         
-        public private(set) var transactionLevel: TransactionLevel = 0
-        public private(set) var transactionUpdates: [TransactionLevel: BatchUpdates] = [:]
-        
         typealias ID = UInt
         typealias Subject = [ID: @Sendable (Value) -> ()]
         
         var count: UInt = 0
         var subscriptions = Tree<Location, Subject>()
         
-        var transactionOwner: TransactionScope?
-        var held: [Held] = []
-        
-        /// What arrived from outside the open transaction, and waits for it to end.
-        enum Held {
-            case set(Route, Value)
-            case batch(BatchUpdates)
-            case transaction(TransactionScope, CheckedContinuation<Void, Never>)
-        }
+        var transactions = Transactions<(Route, Value)>()
         
         public init(_ data: Value = nil) {
             self.data = data
@@ -93,96 +82,57 @@ private extension Optional.Store where Wrapped == Any {
 
 public extension Optional.Store where Wrapped == Any {
     
+    /// Whether a transaction is open on the store, whichever task opened it.
     var isInTransaction: Bool {
-        transactionLevel > 0
+        transactions.outermost != nil
+    }
+    
+    /// How many open transactions of this store the calling task is inside. Zero for a task outside them all.
+    var transactionLevel: TransactionLevel {
+        transactions.level(of: TransactionScope.current)
     }
     
     /// Run the closure, then apply what it wrote as one change set, or none of it if the closure throws.
     ///
     /// The transaction belongs to the task that runs the closure and to the tasks that inherit from it: its child
     /// tasks, and any `Task { }` it starts. Their writes join the transaction, and a transaction they open nests in it.
-    /// The closure must not run two nested transactions on this store at the same time.
+    /// A nested transaction has its own writes: it hands them to the transaction it was opened inside when it ends,
+    /// and drops them if it throws. Nested transactions may run at the same time.
     ///
     /// A `set`, a `batch` or a `transaction` from any other task is held until the outermost transaction ends, then
     /// applied in the order it arrived, each as a change set of its own, whether the transaction committed or threw.
     /// `set` and `batch` return at once, so such a task does not read its own write back until then. A `transaction`
     /// from another task suspends until its turn, so the closure must not await one: that would never return.
     func transaction(_ updates: (Optional<Any>.Store) async throws -> ()) async rethrows {
-        let scope = TransactionScope(enclosing: TransactionScope.current)
-        if isInOpenTransaction {
-            // nests
-        } else if transactionOwner == nil {
-            transactionOwner = scope
-        } else {
-            await withCheckedContinuation { held.append(.transaction(scope, $0)) }
-        }
-        transactionLevel += 1
-        do {
-            try await TransactionScope.$current.withValue(scope) {
-                try await updates(self)
-            }
-            let levelUpdates = transactionUpdates.removeValue(forKey: transactionLevel) ?? []
-            transactionLevel -= 1
-            if transactionLevel > 0 {
-                transactionUpdates[transactionLevel, default: []].append(contentsOf: levelUpdates)
-            } else {
-                apply(levelUpdates)
-                endOutermostTransaction()
-            }
-        }
-        catch {
-            transactionUpdates.removeValue(forKey: transactionLevel)
-            transactionLevel -= 1
-            if transactionLevel == 0 {
-                endOutermostTransaction()
-            }
-            throw error
-        }
+        try await transact { try await updates(self) }
     }
     
     func batch(_ updates: BatchUpdates) {
-        guard transactionOwner == nil else {
-            if isInOpenTransaction {
-                transactionUpdates[transactionLevel, default: []].append(contentsOf: updates)
-            } else {
-                held.append(.batch(updates))
-            }
-            return
-        }
-        apply(updates)
+        write(.batch(updates))
+    }
+    
+    @inlinable func set(_ route: Location..., to value: Value) {
+        set(route, to: value)
+    }
+    
+    func set<Route>(_ route: Route, to value: Value) where Route: Collection, Route.Index == Int, Route.Element == Location {
+        write(.set((Array(route), value)))
     }
 }
 
-private extension Optional.Store where Wrapped == Any {
+extension Optional.Store: TransactionalStore where Wrapped == Any {
     
-    /// Whether the calling task is inside the transaction that is open on this store.
-    var isInOpenTransaction: Bool {
-        guard
-            let transactionOwner,
-            let scope = TransactionScope.current
-        else {
-            return false
-        }
-        return scope.isWithin(transactionOwner)
-    }
-    
-    /// Apply what was held, in the order it arrived, as far as the next transaction, which then owns the store.
-    func endOutermostTransaction() {
-        transactionOwner = nil
-        while !held.isEmpty {
-            switch held.removeFirst() {
-            case let .set(route, value):
-                apply(route, value)
-            case let .batch(updates):
-                apply(updates)
-            case let .transaction(scope, continuation):
-                transactionOwner = scope
-                return continuation.resume()
-            }
+    func apply(_ change: Transactions<(Route, Value)>.Change) {
+        switch change {
+        case let .set((route, value)):
+            data[route] = value
+            didSet(route, to: value)
+        case let .batch(updates):
+            apply(updates)
         }
     }
     
-    func apply(_ updates: BatchUpdates) {
+    private func apply(_ updates: BatchUpdates) {
         var routes: Set<Route> = []
         for (route, value) in updates {
             data[route] = value
@@ -197,58 +147,6 @@ private extension Optional.Store where Wrapped == Any {
             let value = data[route].uncheckedSendable
             subject.values.forEach { $0(value) }
         }
-    }
-}
-
-public extension Optional.Store where Wrapped == Any {
-    
-    @inlinable func set(_ route: Location..., to value: Value) {
-        set(route, to: value)
-    }
-    
-    func set<Route>(_ route: Route, to value: Value) where Route: Collection, Route.Index == Int, Route.Element == Location {
-        let route = Array(route)
-        guard transactionOwner == nil else {
-            if isInOpenTransaction {
-                transactionUpdates[transactionLevel, default: []].append((route, value))
-            } else {
-                held.append(.set(route, value))
-            }
-            return
-        }
-        apply(route, value)
-    }
-}
-
-private extension Optional.Store where Wrapped == Any {
-    
-    func apply(_ route: Route, _ value: Value) {
-        data[route] = value
-        didSet(route, to: value)
-    }
-}
-
-/// One open transaction. The task that runs the transaction's closure carries it, as do the tasks that inherit
-/// from that task, which is how a store tells a call from inside the transaction from any other.
-final class TransactionScope: Sendable {
-    
-    @TaskLocal static var current: TransactionScope?
-    
-    /// The transaction this one was opened inside, on this store or another.
-    let enclosing: TransactionScope?
-    
-    init(enclosing: TransactionScope?) {
-        self.enclosing = enclosing
-    }
-    
-    /// Whether this is the given transaction, or was opened inside it.
-    func isWithin(_ scope: TransactionScope) -> Bool {
-        var next: TransactionScope? = self
-        while let current = next {
-            if current === scope { return true }
-            next = current.enclosing
-        }
-        return false
     }
 }
 

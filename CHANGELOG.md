@@ -8,11 +8,21 @@
 - A transaction now belongs to the task that runs its closure and to the tasks that inherit from it (child tasks, and any `Task { }` the closure starts). Their writes join the transaction, and a transaction they open nests in it, as before.
 - A `set`, `batch` or `transaction` from any other task is held until the outermost transaction ends, whether it commits or throws, and is then applied in the order it arrived, each as a change set of its own.
 - Behaviour to know: a held `set` or `batch` returns at once, so the task that made it does not read its write back until the transaction ends. A held `transaction` suspends until its turn, so a transaction's closure must not await a transaction that a detached task opens on the same store: neither would finish.
-- `Dictionary.Store` is unchanged: a write from another task still joins its open transaction.
+- `Dictionary.Store` has the same rules: see Transaction scopes.
 
-### Transactions
+### Transaction scopes
 
-- Behaviour change: `Any?.Store.batch(_:)` called inside a transaction now joins the transaction: it is applied when the outermost transaction commits, and dropped if its transaction throws. Before, it was applied at once and survived a rollback.
+A transaction is now a scope with a list of writes of its own, where it was a level number on the store. A nested transaction that commits hands its list to the transaction it was opened inside, and one that throws drops its own list only. The outermost applies its list as one change set. `Any?.Store` and `Dictionary.Store` share the one implementation.
+
+- Fix: `Dictionary.Store.transaction(_:)` is isolated from other tasks, by the rules above. Before, a `set` from another task joined the open transaction, and was lost if it threw.
+- Fix: nested transactions that run at the same time, opened by child tasks of one transaction, each keep their own writes. Before, they shared the store's level counter, so a write could land in a sibling's level and be lost when that sibling threw, or survive its own transaction's throw.
+- A task that outlives the nested transaction it was started in writes to the nearest transaction still open around it. A nested transaction that outlives the outermost one commits as a change set of its own, held if another transaction owns the store by then.
+- Behaviour change: `batch(_:)` called inside a transaction now joins the transaction, on both stores: it is applied when the outermost transaction commits, and dropped if its transaction throws. Before, it was applied at once and survived a rollback.
+
+#### Source-breaking changes
+
+- `transactionUpdates` is removed from `Any?.Store` and `Dictionary.Store`. The pending writes belong to the scopes and are not public.
+- `transactionLevel` is still there and still counts from 1 inside a transaction, but it is now computed for the calling task: how many open transactions of the store that task is inside. It is 0 for a task outside the open transaction, and two sibling nested transactions each report their own depth. Use `isInTransaction` to ask whether any transaction is open on the store.
 
 ### Typed values
 
