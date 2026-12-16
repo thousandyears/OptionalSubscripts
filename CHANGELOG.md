@@ -12,6 +12,31 @@
 - Fix: a source with a cancelling grace period stops once the grace period passes with nobody listening. Its reference count stayed at 1 after the last subscriber left, so a subscriber that came back within the grace period took it to 2, and the source never stopped. The count now reaches 0, and a subscriber within the grace period reuses the live source and is counted once.
 - Fix: a route no source serves says so. `stream(_:)` for such a route finishes at once, without a value, where it used to leave the subscriber waiting for ever. A `Geyser` says that no source serves a route with a first element of nil from `source(of:)`, or with a sequence that ends or throws without an element. A served route with no value there still yields nil and stays open, so the two can be told apart.
 
+#### Sources, redesigned
+
+Everything the pond knows of a running source is now one record in `gushSources`: its route, its subscribers, whether it has gushed, its grace period and its task. Before, that was spread over `sourceIDs`, `gushSources`, a reference count and a list of pending continuations, kept in step by hand. A subscriber is now known by identity, where it was a number added to a count.
+
+- Fix: a source whose gushes finish or throw is removed and its route freed, so the next subscriber starts it afresh. Before, it stayed registered with a dead task, and new subscribers attached to a source that would never gush again.
+- Fix: a gush ID runs once, at one route. A mapping that names a running gush ID for another route is refused: that subscriber's stream finishes, and a `RouteConflict` is reported. Before, the second source replaced the record of the first without stopping it, and the first ran on for ever.
+- Fix: errors are no longer swallowed. `pond.failures` is a stream of what was thrown and where: by the mapping for a route, or by the gushes of a source. `Pond.Stream` still does not throw.
+- Fix: a source whose subscribers all leave before its first gush is stopped. Before, it ran on for ever.
+- Fix: a subscriber that outlived its source, and saw the same gush ID started again, no longer counts against the new source when it leaves. Before, the new source could be stopped under a subscriber still listening.
+- Fix: a stopped source that is slow to end, or gushes once more as it ends, writes nothing and leaves its successor alone.
+- A mapping change no longer leaves an unread stream behind for each source the subscriber has had.
+
+Behaviour to know:
+
+- When a source's gushes throw, its subscribers' streams finish, and the error goes to `failures`. A value gushed just before the throw may not be heard.
+- When a source's gushes finish, its subscribers keep their streams, with the values already there, and hear the source when the next subscriber starts it afresh.
+- When a mapping throws, or names no source (nil), after it has named one, the subscriber's stream finishes. Before, the subscriber was left on the last source. A mapping that ends still leaves the subscriber on the last source.
+- `failures` is for one reader, and holds the newest 16 failures until they are read. A task that reads it for the life of the pond should hold the pond weakly.
+- `referenceCount` counts every subscriber of the source, those still waiting for its first gush among them. Before, a subscriber was counted from the first gush.
+
+#### Source-breaking changes
+
+- `sourceIDs` is computed from `gushSources`, and is read as before.
+- `GushSource.pendingContinuations` is computed, and `PendingContinuation` is another name for the new `Subscriber`. `GushSource.route` is public.
+
 ### Transaction isolation
 
 - Fix: a write from another task no longer joins an open `Any?.Store` transaction. `transaction(_:)` suspends while its closure runs, and a `set` or `batch` that arrived from another task in that time was folded into the transaction: lost if it threw, and applied as part of its change set if it committed.

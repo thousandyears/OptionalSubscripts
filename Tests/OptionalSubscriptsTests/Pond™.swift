@@ -182,6 +182,251 @@ final class Pond™: Hopes {
         }
     }
 
+    func test_a_source_that_ends_is_removed_and_the_next_subscriber_starts_it_afresh() async throws {
+
+        let tap = Tap(gushes: .ends)
+        let pond = Any?.Pond(source: tap)
+
+        let first = subscribe(to: ["water"], of: pond)
+
+        // the source gushed once and ended: nothing of the source is left
+        await hope(that: eventually{ await first.heard.value == ["💧1"] }) == true
+        await hope(that: eventually{ await pond.gushSources.isEmpty }) == true
+        await hope(that: pond.sourceIDs.isEmpty) == true
+        await hope(that: eventually{ await tap.running == 0 }) == true
+
+        // the next subscriber starts the source afresh, and the first, still listening, hears it too
+        let second = subscribe(to: ["water"], of: pond)
+
+        await hope(that: eventually{ await second.heard.value == ["💧2"] }) == true
+        await hope(that: eventually{ await first.heard.value == ["💧1", "💧2"] }) == true
+        await hope(that: tap.streamCount) == 2
+        await hope(that: first.finished.value) == false
+
+        first.task.cancel()
+        second.task.cancel()
+    }
+
+    func test_a_source_that_fails_is_removed_ends_its_subscribers_streams_and_is_reported() async throws {
+
+        let tap = Tap(gushes: .fails)
+        let pond = Any?.Pond(source: tap)
+        let failure = firstFailure(of: pond)
+
+        let first = subscribe(to: ["water"], of: pond)
+
+        await hope(that: eventually{ await first.finished.value }) == true
+        await hope(that: eventually{ await pond.gushSources.isEmpty }) == true
+        await hope(that: pond.sourceIDs.isEmpty) == true
+
+        await hope(that: eventually{ await failure.value != nil }) == true
+        let reported = await failure.value
+        hope(reported?.origin) == .source("water")
+        hope.true(reported?.error is Tap.Failure)
+
+        // the route is free, so the next subscriber starts the source afresh
+        let second = subscribe(to: ["water"], of: pond)
+        await hope(that: eventually{ await second.finished.value }) == true
+        await hope(that: tap.streamCount) == 2
+    }
+
+    func test_a_gush_ID_running_for_one_route_is_refused_for_another() async throws {
+
+        let tap = Tap(id: "one for all")
+        let pond = Any?.Pond(source: tap)
+        let failure = firstFailure(of: pond)
+
+        let a = subscribe(to: ["a"], of: pond)
+        await hope(that: eventually{ await a.heard.value == ["💧1"] }) == true
+
+        let b = subscribe(to: ["b"], of: pond)
+
+        // the second route is refused: its stream finishes without a value, and the running source is untouched
+        await hope(that: eventually{ await b.finished.value }) == true
+        await hope(that: b.heard.value) == []
+        await hope(that: tap.streamCount) == 1
+        await hope(that: pond.sourceIDs) == [["a"]: "one for all"]
+        await hope(that: pond.gushSources["one for all"]?.referenceCount) == 1
+
+        await hope(that: eventually{ await failure.value != nil }) == true
+        let reported = await failure.value
+        hope(reported?.origin) == .mapping(["b"])
+        hope(reported?.error as? Any?.Pond<Tap>.RouteConflict) == .init(id: "one for all", running: ["a"], refused: ["b"])
+
+        a.task.cancel()
+
+        // the last subscriber left, so nothing is left running
+        await hope(that: eventually{ await pond.gushSources.isEmpty }) == true
+        await hope(that: eventually{ await tap.running == 0 }) == true
+    }
+
+    func test_a_mapping_that_fails_after_naming_a_source_ends_the_stream_and_is_reported() async throws {
+
+        let tap = Tap(mapping: .fails)
+        let pond = Any?.Pond(source: tap)
+        let failure = firstFailure(of: pond)
+
+        let subscriber = subscribe(to: ["water"], of: pond)
+
+        await hope(that: eventually{ await subscriber.finished.value }) == true
+        await hope(that: eventually{ await pond.gushSources.isEmpty }) == true
+        await hope(that: eventually{ await tap.running == 0 }) == true
+
+        await hope(that: eventually{ await failure.value != nil }) == true
+        let reported = await failure.value
+        hope(reported?.origin) == .mapping(["water"])
+        hope.true(reported?.error is Tap.Failure)
+    }
+
+    func test_a_mapping_that_names_no_source_after_naming_one_ends_the_stream() async throws {
+
+        let tap = Tap(mapping: .thenNamesNoSource)
+        let pond = Any?.Pond(source: tap)
+
+        let subscriber = subscribe(to: ["water"], of: pond)
+
+        await hope(that: eventually{ await subscriber.finished.value }) == true
+        await hope(that: eventually{ await pond.gushSources.isEmpty }) == true
+        await hope(that: eventually{ await tap.running == 0 }) == true
+    }
+
+    func test_a_mapping_that_ends_after_naming_a_source_leaves_the_stream_with_that_source() async throws {
+
+        let tap = Tap(mapping: .ends)
+        let pond = Any?.Pond(source: tap)
+
+        let subscriber = subscribe(to: ["water"], of: pond)
+
+        await hope(that: eventually{ await subscriber.heard.value == ["💧1"] }) == true
+        await hope(that: pond.gushSources["water"]?.referenceCount) == 1
+        await hope(that: subscriber.finished.value) == false
+
+        subscriber.task.cancel()
+
+        await hope(that: eventually{ await pond.gushSources.isEmpty }) == true
+        await hope(that: eventually{ await tap.running == 0 }) == true
+    }
+
+    func test_a_mapping_that_fails_before_naming_a_source_is_reported() async throws {
+
+        let pond = Any?.Pond(source: Dry(mapping: .fails))
+        let failure = firstFailure(of: pond)
+
+        for await _ in pond.stream("way", "to", "my", "heart") {}
+
+        await hope(that: eventually{ await failure.value != nil }) == true
+        let reported = await failure.value
+        hope(reported?.origin) == .mapping(["way", "to", "my", "heart"])
+        hope.true(reported?.error is Dry.Failure)
+    }
+
+    func test_a_source_whose_subscribers_all_leave_before_its_first_gush_is_stopped() async throws {
+
+        let tap = Tap(gushes: .staysSilent)
+        let pond = Any?.Pond(source: tap)
+
+        let subscriber = subscribe(to: ["water"], of: pond)
+
+        await hope(that: eventually{ await tap.running == 1 }) == true
+
+        subscriber.task.cancel()
+
+        await hope(that: eventually{ await pond.gushSources.isEmpty }) == true
+        await hope(that: pond.sourceIDs.isEmpty) == true
+        await hope(that: eventually{ await tap.running == 0 }) == true
+    }
+
+    func test_a_stopped_source_that_is_slow_to_end_does_not_touch_its_successor() async throws {
+
+        for flow in [Tap.Flow.endsLateWhenStopped, .gushesLateWhenStopped] {
+
+            let tap = Tap(gushes: flow)
+            let pond = Any?.Pond(source: tap)
+
+            let first = subscribe(to: ["water"], of: pond)
+            await hope(that: eventually{ await first.heard.value == ["💧1"] }) == true
+
+            first.task.cancel()
+            await hope(that: eventually{ await pond.gushSources.isEmpty }) == true
+
+            // the first source is stopped and has not ended yet, and the route is served afresh
+            let second = subscribe(to: ["water"], of: pond)
+            await hope(that: eventually{ await second.heard.value == ["💧2"] }) == true
+            await hope(that: tap.running) == 2
+
+            // the first source ends, with a last gush or without, and its successor is as it was
+            await hope(that: eventually{ await tap.running == 1 }) == true
+            try await Task.sleep(seconds: 0.05)
+            await hope(that: pond.gushSources["water"]?.referenceCount) == 1
+            await hope(that: second.heard.value) == ["💧2"]
+
+            second.task.cancel()
+            await hope(that: eventually{ await tap.running == 0 }) == true
+        }
+    }
+
+    func test_a_subscriber_that_outlived_a_source_is_not_counted_against_its_successor() async throws {
+
+        let db = Database()
+        let pond = Any?.Pond(source: db)
+        let route: Route = ["way", "to", "my", "heart"]
+
+        await db.store.set("v/1.0/way/to", "my", "heart", to: "❤️")
+        await db.store.set("v/2.0/way/to", "my", "heart", to: "🤍")
+
+        // one subscriber sees version 1 stopped, replaced by version 2, and started again
+        let old = subscribe(to: route, of: pond)
+        await hope(that: eventually{ await old.heard.value == ["❤️"] }) == true
+        await db.setVersion(to: "v/2.0/")
+        await hope(that: eventually{ await old.heard.value == ["❤️", "🤍"] }) == true
+        await db.setVersion(to: "v/1.0/")
+        await hope(that: eventually{ await old.heard.value == ["❤️", "🤍", "❤️"] }) == true
+
+        let new = subscribe(to: route, of: pond)
+        await hope(that: eventually{ await new.heard.value == ["❤️"] }) == true
+        await hope(that: eventually{ await pond.gushSources["v/1.0/way/to"]?.referenceCount == 2 }) == true
+
+        old.task.cancel()
+
+        // the subscriber that left is counted once, so the source lives on for the one that stayed
+        await hope(that: eventually{ await pond.gushSources["v/1.0/way/to"]?.referenceCount == 1 }) == true
+        try await Task.sleep(seconds: 0.1)
+        await hope(that: pond.gushSources["v/1.0/way/to"]?.referenceCount) == 1
+
+        await db.store.set("v/1.0/way/to", "my", "heart", to: "💛")
+        await hope(that: eventually{ await new.heard.value == ["❤️", "💛"] }) == true
+
+        new.task.cancel()
+    }
+
+    /// A subscriber to the route: the strings it has heard, and whether its stream has ended.
+    func subscribe<Source>(to route: Route, of pond: Any?.Pond<Source>) -> (heard: ValueStore<[String]>, finished: ValueStore<Bool>, task: Task<Void, Never>) {
+        let heard = ValueStore<[String]>([])
+        let finished = ValueStore(false)
+        let task = Task {
+            for await value in pond.stream(route) {
+                guard let value = value as? String else { continue }
+                await heard.inout{ $0.append(value) }
+            }
+            await finished.set(to: true)
+        }
+        return (heard, finished, task)
+    }
+
+    /// The first failure the pond reports, once it has.
+    func firstFailure<Source>(of pond: Any?.Pond<Source>) -> ValueStore<Any?.Pond<Source>.Failure?> {
+        let first = ValueStore<Any?.Pond<Source>.Failure?>(nil)
+        let failures = pond.failures
+        let listening = Task {
+            for await failure in failures {
+                await first.set(to: failure)
+                break
+            }
+        }
+        addTeardownBlock { listening.cancel() }
+        return first
+    }
+
     func test_live_mapping_update() async throws {
 		
 		let db = Database()
@@ -308,6 +553,146 @@ extension Pond™ {
                 }
                 continuation.onTermination = { @Sendable _ in
                     ƒ.cancel()
+                }
+            }
+        }
+    }
+
+    /// A geyser with one scripted source for each route: the route is its own gush route.
+    actor Tap: Geyser {
+
+        enum Flow: Sendable {
+            /// The source gushes once and stays open.
+            case staysOpen
+            /// The source never gushes, and stays open.
+            case staysSilent
+            /// The source gushes once and finishes.
+            case ends
+            /// The source gushes once and throws.
+            case fails
+            /// The source gushes once and stays open. Stopped, it takes a while to end.
+            case endsLateWhenStopped
+            /// The source gushes once and stays open. Stopped, it takes a while, then gushes once more and ends.
+            case gushesLateWhenStopped
+        }
+
+        /// Gushes that can outlast the task that iterates them: what they do once that task is cancelled is scripted.
+        struct Gushes: AsyncSequence, Sendable {
+
+            typealias Element = (any Sendable)?
+
+            let base: AsyncThrowingStream<(any Sendable)?, Error>
+            let flow: Flow
+            let ended: @Sendable () async -> Void
+
+            /// Says that the gushes are over when their iterator is let go.
+            final class Iteration: Sendable {
+
+                let ended: @Sendable () async -> Void
+
+                init(ended: @escaping @Sendable () async -> Void) {
+                    self.ended = ended
+                }
+
+                deinit {
+                    Task { [ended] in await ended() }
+                }
+            }
+
+            struct AsyncIterator: AsyncIteratorProtocol {
+
+                var base: AsyncThrowingStream<(any Sendable)?, Error>.AsyncIterator
+                let flow: Flow
+                let iteration: Iteration
+                var isOver = false
+
+                mutating func next() async throws -> (any Sendable)?? {
+                    guard !isOver else {
+                        return nil
+                    }
+                    if let gush = try await base.next() {
+                        return gush
+                    }
+                    isOver = true
+                    switch flow {
+                    case .endsLateWhenStopped, .gushesLateWhenStopped:
+                        await Task.detached{ try? await Task.sleep(seconds: 0.1) }.value
+                    default:
+                        break
+                    }
+                    return flow == .gushesLateWhenStopped ? .some("🥀") : nil
+                }
+            }
+
+            func makeAsyncIterator() -> AsyncIterator {
+                AsyncIterator(base: base.makeAsyncIterator(), flow: flow, iteration: Iteration(ended: ended))
+            }
+        }
+
+        enum Mapping: Sendable {
+            /// The mapping names the source and stays open.
+            case staysOpen
+            /// The mapping names the source and finishes.
+            case ends
+            /// The mapping names the source, then names no source.
+            case thenNamesNoSource
+            /// The mapping names the source and throws.
+            case fails
+        }
+
+        struct Failure: Error {}
+
+        typealias GushToRouteMapping = AsyncThrowingStream<(id: String, route: Route)?, Error>
+
+        /// The gush ID named for every route, or nil to name each route's first key.
+        let id: String?
+        let gushes: Flow
+        let mapping: Mapping
+
+        /// How many times a gush stream has been asked for: once per source started.
+        private(set) var streamCount = 0
+        /// How many gush streams are open.
+        private(set) var running = 0
+
+        init(id: String? = nil, gushes: Flow = .staysOpen, mapping: Mapping = .staysOpen) {
+            self.id = id
+            self.gushes = gushes
+            self.mapping = mapping
+        }
+
+        func stream(_ gush: String) async -> Gushes {
+            streamCount += 1
+            running += 1
+            let drop = "💧\(streamCount)"
+            let base = AsyncThrowingStream<(any Sendable)?, Error> { [gushes] continuation in
+                switch gushes {
+                case .staysOpen, .endsLateWhenStopped, .gushesLateWhenStopped:
+                    continuation.yield(drop)
+                case .staysSilent:
+                    break
+                case .ends:
+                    continuation.yield(drop)
+                    continuation.finish()
+                case .fails:
+                    continuation.yield(drop)
+                    continuation.finish(throwing: Failure())
+                }
+            }
+            return Gushes(base: base, flow: gushes) { await self.stopped() }
+        }
+
+        func stopped() {
+            running -= 1
+        }
+
+        func source(of route: Route) async -> GushToRouteMapping {
+            AsyncThrowingStream { [id, mapping] continuation in
+                continuation.yield((id ?? route[0].description, route))
+                switch mapping {
+                case .staysOpen: break
+                case .ends: continuation.finish()
+                case .thenNamesNoSource: continuation.yield(nil)
+                case .fails: continuation.finish(throwing: Failure())
                 }
             }
         }

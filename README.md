@@ -135,6 +135,8 @@ protocol Geyser: Sendable {
 
 A route no source serves is a stream that finishes at once, without a value: `source(of:)` says so with a first element of nil, or with a sequence that ends or throws without an element.
 
+A source runs while somebody is listening. When its gushes finish it is forgotten, and the next subscriber starts it afresh. When its gushes throw, its subscribers' streams finish. The streams do not throw: what a source or a mapping threw is read from `pond.failures`.
+
 And a bunch of other (hopefully) useful new API.
 
 (Decent documentation and an overall statement of purpose is forthcoming 😜)
