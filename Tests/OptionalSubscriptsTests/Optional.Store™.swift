@@ -76,6 +76,32 @@ final class OptionalStore™: Hopes {
         }
     }
     
+    func test_root_hears_a_deep_write() async throws {
+        
+        let o = Any?.Store()
+        let heard = Heard()
+        
+        let listening = Task {
+            for await root in await o.stream() {
+                await heard.append((root as Any?)["a", "b"] as? Int)
+            }
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await o.set("a", "b", to: 1)
+        await o.batch([(["a", "c"], 2), (["a", "b"], 2)])
+        try await Task.sleep(nanoseconds: 200_000_000)
+        listening.cancel()
+        
+        let values = await heard.values
+        hope(values) == [nil, 1, 2]
+    }
+    
+    func test_lineage_reaches_the_root() {
+        hope(["a", "b", "c"].lineage.map(Array.init)) == [["a", "b"], ["a"], []]
+        hope(["a"].lineage.map(Array.init)) == [[]]
+        hope([String]().lineage.map(Array.init)) == []
+    }
+    
     func test_update_downstream() async throws {
         
         let o = Any?.Store()
@@ -381,4 +407,9 @@ extension OptionalStore™ {
             }
         }
     }
+}
+
+private actor Heard {
+    var values: [Int?] = []
+    func append(_ value: Int?) { values.append(value) }
 }

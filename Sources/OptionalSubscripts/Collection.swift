@@ -8,8 +8,10 @@ extension Collection {
         isEmpty ? nil : self
     }
 
-    var lineage: UnfoldSequence<SubSequence, (SubSequence?, Bool)> {
-        sequence(first: dropLast()){ $0.dropLast().unlessEmpty }
+    /// Every route above this one, nearest first, down to and including the empty route.
+    /// The empty route has none.
+    var lineage: [SubSequence] {
+        isEmpty ? [] : (0..<count).reversed().map { prefix($0) }
     }
 }
 
